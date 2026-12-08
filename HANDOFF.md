@@ -6,7 +6,7 @@
 
 Два Android-приложения для просмотра YouTube в России без внешних серверов, на общем ядре обхода DPI (byedpi, как ByeDPI/zapret):
 
-- **Tube DPI для Windows** (`desktop/`, Rust + Tauri 2) — с 0.6 именно он выходит в https://github.com/DenHaIz/Tube_DPI. Раздел «Tube DPI для Windows» ниже.
+- **Tube DPI для Windows** (Rust + Tauri 2) — с 0.6 именно он выходит в https://github.com/DenHaIz/Tube_DPI; с 08.12.2026 живёт в отдельной папке `..\TubeDPI` (свой репозиторий и HANDOFF).
 - **Tube** (`:app`, `com.tube.dpi`) — локальный VPN только для выбранных приложений (YouTube, ReVanced, Morphe, Music, GmsCore) пропускает их трафик через byedpi. Последняя версия — 0.5 (Tube_DPI); дальше мобильная версия — Tube Player.
 - **Tube Player** (`:client`, `com.tube.player`) — свой лёгкий клиент YouTube (NewPipeExtractor + Media3) со встроенным byedpi, без VPN. Репозиторий https://github.com/DenHaIz/Tube_player. Подробно — раздел «Tube Player» ниже.
 - minSdk 26, targetSdk 36, compileSdk 37. Лицензия GPL-3.0.
@@ -155,40 +155,9 @@ WebView входа ─► androidx.webkit ProxyController ─► тот же SOC
 
 Отдельной сборки нет: ТВ-режим включается на устройстве сам, это тот же `:client:assembleRelease` (тот же `com.tube.player`, подпись и `versionName`). Владелец просил класть ТВ-версии **локально** — `TV-versions/TubePlayer-TV-<версия>.apk` (папка не в git, на GitHub не выкладывать без просьбы). Проверка APK: `aapt2 dump badging` — `leanback-launchable-activity`, `banner`, `uses-feature-not-required` для `leanback` и `touchscreen`; `native-code` с `armeabi-v7a` (32-битные приставки). Обычные релизы телефона обновляют и ТВ (`UpdateChecker`), потому что код один. Скриншоты ТВ — `ScreenshotTest.tv*` (`w960dp-h540dp-land-television-xhdpi`), проверка пульта — `TvTest`.
 
-## Tube DPI для Windows (`desktop/`)
+## Tube DPI для Windows
 
-Оболочка над `winws2.exe` (zapret2, WinDivert) со стратегиями Flowseal zapret-discord-youtube 2.0.0 и встроенным прокси Telegram. Название приложения — «Tube DPI» (с пробелом), exe — `TubeDPI.exe`, идентификатор `com.tube.dpi.desktop`.
-
-| Файл | Что внутри |
-|---|---|
-| `scripts/fetch-engine.ps1` | скачивает zip релиза Flowseal (версия и SHA-256 зашиты) в `desktop/engine` (не в git): `bin/` (winws2, cygwin1.dll, WinDivert, фейки), `lua/`, `lists/`, `general*.bat`. Новая версия Flowseal — поменять `$Version`/`$Sha256` |
-| `src/strategies.rs` | разбор `general*.bat` в argv: склейка строк с `^`, подстановка `%BIN%`/`%LISTS%`/`%LUA%`, игрового фильтра (`12`, когда выключен) и YouTube WS (`%YoutubeWSOptions%`/`%YoutubeWSProfile%` — как `service.bat`); режимы ipset (заглушка `203.0.113.113/32` / пусто / `ipset-all.txt.backup`); пользовательские списки |
-| `src/engine.rs` | запуск winws2 (cwd = `bin`, без окна), журнал stdout/stderr, Job Object с KILL_ON_JOB_CLOSE — при падении приложения winws2 не остаётся |
-| `src/checks.rs` | пробы: youtube.com ≥ 48 КБ, превью ≥ 8 КБ, видеоузел `/generate_204` (узел — регуляркой из страницы просмотра), discord.com; Discord в «прошла» не входит, только в оценку |
-| `src/lib.rs` | состояние, команды для окна, автоподбор (удачные — первыми, провал за сутки — в конец, два круга), сторож (раз в минуту, 2 сбоя подряд при живом интернете → переподбор; упавший winws2 перезапускается), трей, старт, создание окна. Подбор запускает стратегии через `start_for_pick`: отмена проверяется под той же блокировкой движка, что и ручной выбор, — иначе подбор перезаписывал выбранную вручную стратегию; после отмены `restore_after_cancel` возвращает выбранную в настройках |
-| `src/tgproxy.rs` | перенос tg-ws-proxy: obfuscated2, WS `kwsN.web.telegram.org/apiws` для DC2/DC4 через 149.154.167.220, остальные DC — TCP (Cloudflare-путь оригинала не перенесён), пул 4 соединения на DC. Ссылка `tg://proxy?...&secret=dd<секрет>` |
-| `src/system.rs` | права (TokenElevation, перезапуск через `runas`), конфликты (winws/winws2/goodbyedpi, службы zapret/GoodbyeDPI), автозапуск — задача планировщика «Tube DPI» с `/RL HIGHEST`, отметки времени TCP |
-| `ui/` | окно без сборщика: `index.html`, `style.css`, `app.js` (опрос `get_state` раз в секунду, в трее — раз в 5 с). Главный экран — две карточки с большими переключателями («YouTube и Discord»: статус, плашки проверок, «Стратегия: …», «Подобрать»; «Telegram»: «Подключить Telegram» и копирование ссылки). Лист «Стратегия» — список с отметкой «работала», «Подобрать автоматически», «Проверить». Лист «Настройки» (шестерёнка) — три переключателя и свёрнутые разделы «Дополнительно» (YouTube WS, игры, IP), «Списки сайтов», «Журнал», «О программе» |
-| `assets/logo.svg` | логотип: плоский щит `#AE94F2` с бежевой окантовкой `#E6D3B3` (рисуется под заливкой) и белым глобусом. PNG и иконки: `logo.png` 1024 px — скриншот headless Edge, затем `cargo tauri icon ..\assets\logo.png` (лишнее — android, ios, Square*, icns — удалить); копия `ui/logo.svg` |
-
-Сборка и проверка:
-
-```powershell
-. .\env.ps1                                   # Rust в .toolchain\rustup и .toolchain\cargo
-.\desktop\scripts\fetch-engine.ps1
-cd desktop\src-tauri
-cargo test --lib                              # разбор всех .bat настоящего релиза, порядок подбора, версии, прокси TG
-cargo test --lib -- --ignored                 # живые проверки прокси Telegram (DC2 по WS, DC1 по TCP)
-cargo tauri build                             # target\release\TubeDPI.exe и bundle\nsis\Tube DPI_X.Y.Z_x64-setup.exe
-```
-
-- Манифест `asInvoker`, права приложение просит само (`system::relaunch_elevated`): с `requireAdministrator` Windows не запускает даже тестовые exe из неповышенной консоли. Для разработки без UAC — `--no-elevate` (обход тогда не работает, окно — да). `--minimized` — старт в трей (так запускает задача планировщика).
-- Работу обхода проверяет только владелец в РФ: сервер в Финляндии, консоль не повышена.
-- Папка данных WebView2 задаётся сама (`system::webview_dir`, окно создаётся в `setup`, в конфиге `"create": false`): стандартная `%LOCALAPPDATA%\com.tube.dpi.desktop\EBWebView` в 0.6 давала у владельца «Microsoft Edge не может выполнять чтение и запись в своём каталоге данных» — папку создал процесс с другими правами. С правами — `%ProgramData%\Tube DPI\WebView2\<пользователь>`, без — `%LOCALAPPDATA%\Tube DPI\WebView2`, каждая проверяется записью, иначе — временная папка.
-- Окно можно посмотреть в браузере: скопировать `ui/` и подменить `window.__TAURI__.core.invoke` заглушкой (`get_state` отдаёт объект как `StateDto`).
-- **Пожелания владельца к интерфейсу Tube DPI:** просто и понятно, ненужное — под кнопки, подменю и переключатели (функции не убирать), мелкого текста нет (минимум 14 px, без подсказок под строками), элементы как в Streamly (`..\Streamly\src\renderer\src\styles\theme.css`), пастельные цвета, простые быстрые анимации (только transition 0.15 с и короткое появление). Логотип — по смыслу (сеть, защита), без градиента.
-- **Headless Edge:** `--screenshot` с маленьким `--window-size` (16–48 px) зависает — рендерить только 1024 px. Не завершать `msedge.exe` по имени: у владельца открыт свой Edge.
-- **Общий индекс git:** в монорепозитории параллельно работают сессии Tube Player. Индекс у всех один — свои файлы добавлять точечно (`git add desktop`, нужные куски HANDOFF — через `git diff -U0` + `git apply --cached`) и коммитить сразу, иначе чужой коммит заберёт подготовленное.
+С 08.12.2026 — отдельная папка `..\TubeDPI` и отдельный репозиторий (`origin` там = https://github.com/DenHaIz/Tube_DPI); передача проекта — `..\TubeDPI\HANDOFF.md`. В этом монорепозитории `origin` по-прежнему указывает на Tube_DPI, но пушить туда больше нельзя: Tube Player — только в `player`.
 
 ## Сборка на сервере разработки
 
@@ -220,7 +189,7 @@ git submodule update --init --recursive
 
 Release подписан debug-ключом общего тулчейна (`.toolchain/android-user-home/debug.keystore`). Не терять: APK с другой подписью не встанет поверх. Идёт переход на свой ключ — см. «Смена ключа подписи».
 
-**Tube DPI (Windows), с 0.6:** версия — в `desktop/src-tauri/Cargo.toml` и `tauri.conf.json`; `cargo test --lib`, `cargo tauri build`; в релиз Tube_DPI — установщик `TubeDPI-X.Y.Z-setup.exe` (копия `bundle\nsis\Tube DPI_X.Y.Z_x64-setup.exe`) и портативный `TubeDPI-X.Y.Z-portable.zip` (папка `TubeDPI` с `TubeDPI.exe`, `engine/`, `THIRD_PARTY.md`); собирать в `desktop/dist` (не в git). Перед выкладкой — запуск `TubeDPI.exe --no-elevate` (окно и папка WebView2 создаются, процесс жив). Тег `vX.Y`, автор только DenHaIz, описание короткое RU + EN. Старые Android-версии Tube ищут в `releases/latest` файл `Tube-X.Y.apk` — у них проверка обновлений теперь не находит APK; в описании 0.6 сказано, что мобильная версия — Tube Player.
+**Tube DPI (Windows):** релизы — из папки `..\TubeDPI`, см. её HANDOFF.
 
 ## Грабли
 

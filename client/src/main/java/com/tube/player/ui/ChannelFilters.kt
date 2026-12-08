@@ -155,7 +155,7 @@ fun PeriodSheet(range: DateRange, onApply: (DateRange) -> Unit, today: LocalDate
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SheetTitle(tr("Период", "Dates"), tr("Видео, опубликованные в эти дни", "Videos published on these days"))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             DateField(tr("С", "From"), from, { from = it }, fromBad || reversed, Modifier.weight(1f))
             DateField(tr("По", "To"), to, { to = it }, toBad || reversed, Modifier.weight(1f))
         }
@@ -187,7 +187,7 @@ fun PeriodSheet(range: DateRange, onApply: (DateRange) -> Unit, today: LocalDate
                 })
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             PillButton(tr("Сбросить", "Clear"), onClick = { onApply(DateRange()) }, modifier = Modifier.weight(1f))
             PillButton(
                 tr("Показать", "Show"),
@@ -204,7 +204,7 @@ fun PeriodSheet(range: DateRange, onApply: (DateRange) -> Unit, today: LocalDate
 @Composable
 private fun DateField(label: String, digits: String, onChange: (String) -> Unit, bad: Boolean, modifier: Modifier) {
     val colors = TubeTheme.colors
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label, style = MaterialTheme.typography.labelLarge, color = colors.textSecondary, modifier = Modifier.padding(start = 4.dp))
         BasicTextField(
             value = digits,

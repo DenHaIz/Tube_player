@@ -9,10 +9,10 @@
     <path
         android:fillColor="#00000000"
         android:pathData="M40,43 L40,65 Q40,76 49.52,70.49 L68.48,59.51 Q78,54 68.48,48.49 L49.52,37.51 Q40,32 40,43 Z"
-        android:strokeColor="#FFE6D3B3"
+        android:strokeColor="#FFDCCFB9"
         android:strokeLineJoin="round"
         android:strokeWidth="7" />
     <path
-        android:fillColor="#FFBCA4F7"
+        android:fillColor="#FFB4A7D9"
         android:pathData="M40,43 L40,65 Q40,76 49.52,70.49 L68.48,59.51 Q78,54 68.48,48.49 L49.52,37.51 Q40,32 40,43 Z" />
 </vector>

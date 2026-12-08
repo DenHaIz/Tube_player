@@ -121,6 +121,11 @@ class BypassController(
             network.current.value?.key?.let { key ->
                 results.update(key) { it.copy(scores = it.scores + (strategy.id to com.tube.byedpi.StrategyScore(strategy, emptyList(), "crashed")), lastGood = it.lastGood - strategy.id) }
             }
+            // Стратегию закрепил пользователь — не менять её молча: поднять ту же, сторож покажет, если не работает.
+            if (isPinned()) {
+                startWith(strategy, expectPort = port)
+                return@launch
+            }
             val next = replacementFor(strategy.id)
             if (next != null) {
                 startWith(next, expectPort = port)
@@ -161,7 +166,7 @@ class BypassController(
     private var lastAttempt: Strategy? = null
 
     private suspend fun retry(strategy: Strategy) {
-        if (failedStarts >= 3) {
+        if (failedStarts >= 3 && !isPinned()) {
             replacementFor(strategy.id)?.let { return startWith(it) }
         }
         startWith(strategy)
@@ -218,7 +223,7 @@ class BypassController(
             return@withLock
         }
         failedStarts = 0
-        _status.value = BypassStatus.Running(strategy, endpoint.port, pinned = pinned)
+        _status.value = BypassStatus.Running(strategy, endpoint.port, pinned = isPinned())
         appCheck?.cancel()
         appCheck = scope.launch { checkAppPath(endpoint.port) }
         liveness = scope.launch { watchProcess(strategy, endpoint.port) }
@@ -233,9 +238,13 @@ class BypassController(
                 // Плеер открывают ради видео — проверяем сразу, а не через 15 с, как в VPN.
                 firstCheckMs = 3_000,
                 trouble = trouble,
+                checkNow = checkNow,
                 idle = idle,
-                pinned = { pinned },
-            ) { next, _ ->
+                // Держать текущую: её закрепил пользователь или автоматических смен уже слишком много подряд
+                // (сторож и подбор расходятся во мнениях — без предела стратегии менялись бы по кругу каждые секунды).
+                pinned = { isPinned() || tooManySwitches() },
+            ) { next, reason ->
+                if (reason == com.tube.strategy.SwitchReason.Failed) noteSwitch()
                 // Новый прокси поднимается в отдельной корутине: эта (сторож) будет отменена при перезапуске.
                 scope.launch { choose(next.id, auto = true) }
             }.run()
@@ -303,9 +312,13 @@ class BypassController(
      * Автоматический выбор при выключенном обходе ничего не меняет.
      */
     suspend fun choose(id: String, auto: Boolean = false, drain: Boolean = false) {
-        if (auto && !enabled) return
-        // Выбор пользователя сторож не перебивает; автоматический (подбор, сторож) снимает закрепление.
-        pinned = !auto
+        // Автоматический выбор (сторож, подбор) не перебивает выбор пользователя в этой сети.
+        if (auto && (!enabled || isPinned())) return
+        if (!auto) {
+            pinnedKey = network.current.value?.key
+            // Фоновый подбор (его запустил сторож) больше не нужен — его итог всё равно не применится.
+            if (autoPick.isBackground) autoPick.cancel()
+        }
         settings.setStrategy(id)
         network.current.value?.key?.let { key -> results.update(key) { it.copy(chosen = id) } }
         settings.resolveStrategy(id)?.let { startWith(it, drain) }
@@ -333,14 +346,34 @@ class BypassController(
         }
     }
 
-    /** Стратегия выбрана пользователем в списке — сторож её не меняет, пока не запустят подбор. */
-    @Volatile private var pinned = false
+    /**
+     * Сеть, в которой пользователь выбрал стратегию в списке: там сторож и подбор её не меняют, пока не нажмут
+     * «Подобрать» или «Авто». В другой сети закрепление не действует (там своя запомненная стратегия).
+     */
+    @Volatile private var pinnedKey: String? = null
 
-    /** Вернуть стратегию сторожу: он проверит её сейчас и при сбое заменит сам. */
+    private fun isPinned(): Boolean = pinnedKey != null && pinnedKey == network.current.value?.key
+
+    /** Вернуть стратегию сторожу: он проверит её сейчас (без пауз) и при сбое заменит сам. */
     fun unpin(check: Boolean = true) {
-        pinned = false
+        pinnedKey = null
+        synchronized(switches) { switches.clear() }
         (_status.value as? BypassStatus.Running)?.let { _status.value = it.copy(pinned = false) }
-        if (check) trouble.tryEmit(Unit)
+        if (check) checkNow.tryEmit(Unit)
+    }
+
+    /** «Проверить сейчас» — мимо пауз сторожа (после «Авто»). */
+    private val checkNow = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
+
+    /** Времена автоматических смен из-за сбоя — предел против смены по кругу. */
+    private val switches = ArrayDeque<Long>()
+
+    private fun noteSwitch() = synchronized(switches) { switches.addLast(System.currentTimeMillis()) }
+
+    private fun tooManySwitches(): Boolean = synchronized(switches) {
+        val now = System.currentTimeMillis()
+        while (switches.isNotEmpty() && now - switches.first() > SWITCH_WINDOW_MS) switches.removeFirst()
+        switches.size >= MAX_SWITCHES
     }
 
     private fun currentId(): String? = (_status.value as? BypassStatus.Running)?.strategy?.id
@@ -359,6 +392,9 @@ class BypassController(
 
     private companion object {
         const val LIVENESS_MS = 3_000L
+        /** Не больше стольких автоматических смен из-за сбоя за [SWITCH_WINDOW_MS]; дальше — держать текущую. */
+        const val MAX_SWITCHES = 3
+        const val SWITCH_WINDOW_MS = 5 * 60_000L
         const val MAX_RESTARTS = 3
         const val RESTART_WINDOW_MS = 60_000L
         val RetryDelays = longArrayOf(5_000L, 30_000L, 120_000L)

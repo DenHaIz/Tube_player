@@ -15,6 +15,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
@@ -578,6 +579,60 @@ class ScreenshotTest {
         compose.waitForIdle()
         compose.mainClock.advanceTimeBy(1000)
         shot("sheet_settings_amoled")
+    }
+
+    /** Итоги подбора для листа обхода: пять встроенных работают, две нет. */
+    private fun bypassResults() {
+        val probe = Probe("www.youtube.com", "/", 1)
+        app.container.network.refresh()
+        val key = app.container.network.current.value?.key ?: "test"
+        app.container.results.update(key) {
+            NetworkResults(
+                testedAt = System.currentTimeMillis(),
+                scores = Strategies.builtIn.take(5).mapIndexed { i, s -> s.id to StrategyScore(s, listOf(ProbeResult(probe, true, 240L + i * 60, 70_000, null))) }.toMap() +
+                    Strategies.builtIn.drop(5).take(2).associate { s -> s.id to StrategyScore(s, listOf(ProbeResult(probe, false, 0, 0, "timeout"))) },
+            )
+        }
+        app.container.bypass.preview(BypassStatus.Running(Strategies.builtIn[1], 41_234, WatchdogStatus(System.currentTimeMillis(), true), appOk = true))
+    }
+
+    @Test
+    fun bypassSheetAll() {
+        render(sheet = Sheet.Bypass) { _ -> bypassResults() }
+        compose.onNodeWithText("Все", substring = true).performClick()
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(800)
+        shot("sheet_bypass_all")
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-xhdpi")
+    fun bypassSheetTabletLand() {
+        render(dark = true, sheet = Sheet.Bypass) { _ -> bypassResults() }
+        shot("tablet_land_bypass")
+    }
+
+    @Test
+    @Config(qualifiers = "w860dp-h400dp-xxhdpi")
+    fun bypassSheetLandscapePhone() {
+        render(sheet = Sheet.Bypass) { _ -> bypassResults() }
+        shot("sheet_bypass_landscape")
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    fun tvBypass() {
+        render(dark = true, tv = true, sheet = Sheet.Bypass) { _ -> bypassResults() }
+        shot("tv_bypass")
+    }
+
+    @Test
+    fun settingsSheetUpdates() {
+        render(sheet = Sheet.Settings)
+        compose.onNodeWithText("Установлена версия", substring = true).performScrollTo()
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(800)
+        shot("sheet_settings_updates")
     }
 
     @Test

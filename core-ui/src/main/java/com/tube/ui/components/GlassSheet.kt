@@ -14,6 +14,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -77,6 +78,8 @@ import kotlinx.coroutines.launch
 /** Сворачивание листа: около 0,4 с — немного короче раскрытия, с разгоном к концу. */
 private const val SheetExitMs = 400
 private val SheetExitEasing = CubicBezierEasing(0.35f, 0f, 0.65f, 1f)
+/** Уход полноэкранного окна — кривая iOS (ease-in-out). */
+private val FullScreenExitEasing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
 private val MaxSheetWidth = 640.dp
 /** С какой ширины (в горизонтальном виде) лист становится боковой панелью. */
 private val SideMinWidth = 840.dp
@@ -87,6 +90,8 @@ private val SideMinWidth = 840.dp
  * [solid] — непрозрачный лист (как в YouTube): содержимое экрана под ним не просвечивает.
  * [dockToSide] — на широком экране боком (планшет) лист становится панелью у правого края во всю высоту:
  * снизу по центру он оставлял по бокам пустые поля и был низким. Панель выезжает справа и закрывается свайпом вправо.
+ * [fullScreen] — экран целиком, как полноэкранное окно iOS: выезжает снизу на всю высоту (без затемнения и полей,
+ * на широком экране содержимое — колонкой по центру), закрывается тем же свайпом вниз или «назад».
  */
 @Composable
 fun GlassSheet(
@@ -94,13 +99,14 @@ fun GlassSheet(
     onDismiss: () -> Unit,
     solid: Boolean = false,
     dockToSide: Boolean = false,
+    fullScreen: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val side = dockToSide && maxWidth >= SideMinWidth && maxWidth > maxHeight
+        val side = !fullScreen && dockToSide && maxWidth >= SideMinWidth && maxWidth > maxHeight
         // Ширина панели: ~38% экрана, но не уже 380dp и не шире 480dp.
         val sideWidth = (maxWidth * 0.38f).coerceIn(380.dp, 480.dp)
-        SheetBody(visible, onDismiss, solid, side, sideWidth, content)
+        SheetBody(visible, onDismiss, solid || fullScreen, side, sideWidth, fullScreen, content)
     }
 }
 
@@ -111,10 +117,12 @@ private fun SheetBody(
     solid: Boolean,
     side: Boolean,
     sideWidth: androidx.compose.ui.unit.Dp,
+    fullScreen: Boolean,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = TubeTheme.colors
-    AnimatedVisibility(visible, enter = fadeIn(Motion.snappy()), exit = fadeOut(tween(SheetExitMs))) {
+    // Полноэкранному — без затемнения: под ним ничего не должно быть видно, кроме краешка при свайпе вниз.
+    if (!fullScreen) AnimatedVisibility(visible, enter = fadeIn(Motion.snappy()), exit = fadeOut(tween(SheetExitMs))) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -126,14 +134,19 @@ private fun SheetBody(
     AnimatedVisibility(
         visible = visible,
         modifier = Modifier.fillMaxSize(),
-        enter = if (side) {
+        enter = if (fullScreen) {
+            // Как полноэкранное окно iOS: снизу на всю высоту, пружина без перелёта.
+            slideInVertically(spring(dampingRatio = 1f, stiffness = 300f)) { it }
+        } else if (side) {
             slideInHorizontally(Motion.soft()) { it } + fadeIn(Motion.snappy())
         } else {
             slideInVertically(Motion.soft()) { it / 3 } +
                 scaleIn(Motion.soft(), initialScale = 0.82f, transformOrigin = TransformOrigin(0.5f, 1f)) +
                 fadeIn(Motion.snappy())
         },
-        exit = if (side) {
+        exit = if (fullScreen) {
+            slideOutVertically(tween(SheetExitMs, easing = FullScreenExitEasing)) { it }
+        } else if (side) {
             slideOutHorizontally(tween(SheetExitMs - 80, easing = SheetExitEasing)) { it } + fadeOut(tween(SheetExitMs - 80))
         } else {
             slideOutVertically(tween(SheetExitMs, easing = SheetExitEasing)) { it } +
@@ -208,16 +221,21 @@ private fun SheetBody(
             Modifier
                 .fillMaxSize()
                 // Сверху и по бокам — вырез камеры и системные панели (в горизонтальном виде они сбоку).
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                // Полноэкранный фон заходит под них, поля — уже внутри него.
+                .then(if (fullScreen) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)))
                 .imePadding(),
             contentAlignment = Alignment.BottomCenter,
         ) {
             val maxSheetHeight = maxHeight - 12.dp
             Column(
                 Modifier
-                    .padding(horizontal = 8.dp)
-                    .navigationBarsPadding()
-                    .padding(bottom = 8.dp)
+                    .then(
+                        if (fullScreen) {
+                            Modifier.fillMaxSize()
+                        } else {
+                            Modifier.padding(horizontal = 8.dp).navigationBarsPadding().padding(bottom = 8.dp)
+                        },
+                    )
                     .graphicsLayer {
                         translationY = drag
                         val s = 1f - backProgress * 0.08f
@@ -225,12 +243,16 @@ private fun SheetBody(
                         scaleY = s
                         transformOrigin = TransformOrigin(0.5f, 1f)
                     }
-                    .heightIn(max = maxSheetHeight)
+                    .then(if (fullScreen) Modifier else Modifier.heightIn(max = maxSheetHeight))
                     // На планшете и в горизонтальном виде лист не растягивается во всю ширину.
-                    .widthIn(max = MaxSheetWidth)
+                    .then(if (fullScreen) Modifier else Modifier.widthIn(max = MaxSheetWidth))
                     .fillMaxWidth()
                     .then(
-                        if (solid) {
+                        if (fullScreen) {
+                            Modifier
+                                .background(colors.background)
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                        } else if (solid) {
                             Modifier
                                 .background(colors.background, Shapes.Sheet)
                                 .glassRim(Shapes.Sheet, colors.glassStroke)
@@ -256,19 +278,27 @@ private fun SheetBody(
                         }
                     },
             ) {
-                Box(
+                // Полноэкранный на широком экране — колонкой по центру (не шире обычного листа).
+                Column(
                     Modifier
+                        .then(if (fullScreen) Modifier.widthIn(max = MaxSheetWidth) else Modifier)
                         .fillMaxWidth()
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center,
+                        .align(Alignment.CenterHorizontally),
                 ) {
                     Box(
                         Modifier
-                            .size(width = 40.dp, height = 5.dp)
-                            .background(colors.textTertiary.copy(alpha = 0.5f), RoundedCornerShape(50)),
-                    )
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(width = 40.dp, height = 5.dp)
+                                .background(colors.textTertiary.copy(alpha = 0.5f), RoundedCornerShape(50)),
+                        )
+                    }
+                    content()
                 }
-                content()
             }
         }
     }

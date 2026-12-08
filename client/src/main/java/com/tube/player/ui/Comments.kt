@@ -169,7 +169,7 @@ fun CommentsPreview(model: CommentsModel?, onOpen: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Avatar(first.avatar, 24.dp)
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(12.dp))
                 Text(first.plain, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -300,17 +300,17 @@ private fun CommentRow(comment: Comment, reply: Boolean, onReplies: () -> Unit, 
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 4.dp),
                 )
-                Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(TubeIcons.ThumbUp, null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
                     if (comment.likes > 0) Text(comment.likesText ?: Format.compact(comment.likes.toLong(), lang), style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
                     if (comment.hearted) {
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text("♥", style = MaterialTheme.typography.bodyMedium, color = colors.danger)
                     }
                 }
                 if (!reply && comment.replies > 0) {
                     Row(
-                        Modifier.padding(top = 6.dp).bouncyClickable(pressedScale = 0.95f, onClick = onReplies).padding(vertical = 6.dp),
+                        Modifier.padding(top = 8.dp).bouncyClickable(pressedScale = 0.95f, onClick = onReplies).padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val rotation by androidx.compose.animation.core.animateFloatAsState(if (repliesShown) 180f else 0f, Anim.move(), label = "replies")
@@ -342,7 +342,7 @@ private fun CommentSkeleton() {
             Box(Modifier.fillMaxWidth(0.4f).height(12.dp).background(color, RoundedCornerShape(6.dp)))
             Spacer(Modifier.height(8.dp))
             Box(Modifier.fillMaxWidth(0.9f).height(14.dp).background(color, RoundedCornerShape(6.dp)))
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             Box(Modifier.fillMaxWidth(0.7f).height(14.dp).background(color, RoundedCornerShape(6.dp)))
         }
     }

@@ -383,7 +383,7 @@ private fun LazyListScope.info(state: PlaybackState, subscribed: Boolean, action
                 val dislikeTint by animateColorAsState(if (disliked) colors.accent else colors.textPrimary, Anim.fade(), label = "dislike")
                 Row(Modifier.height(36.dp).background(colors.chip, Shapes.Pill), verticalAlignment = Alignment.CenterVertically) {
                     Row(
-                        Modifier.fillMaxHeight().bouncyClickable(pressedScale = 0.92f, onClick = actions.onLike).padding(start = 14.dp, end = 12.dp),
+                        Modifier.fillMaxHeight().bouncyClickable(pressedScale = 0.92f, onClick = actions.onLike).padding(start = 16.dp, end = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
@@ -391,18 +391,18 @@ private fun LazyListScope.info(state: PlaybackState, subscribed: Boolean, action
                             modifier = Modifier.size(20.dp).graphicsLayer { scaleX = likePop.value; scaleY = likePop.value; rotationZ = (likePop.value - 1f) * -40f },
                         )
                         state.details?.likes?.takeIf { it >= 0 }?.let {
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(8.dp))
                             Text(Format.compact(it + if (liked) 1 else 0, lang), style = ActionText, color = likeTint)
                         }
                     }
                     Box(Modifier.width(1.dp).height(20.dp).background(colors.textTertiary.copy(alpha = 0.4f)))
                     Row(
-                        Modifier.fillMaxHeight().bouncyClickable(pressedScale = 0.92f, onClick = actions.onDislike).padding(start = 12.dp, end = 14.dp),
+                        Modifier.fillMaxHeight().bouncyClickable(pressedScale = 0.92f, onClick = actions.onDislike).padding(start = 12.dp, end = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(TubeIcons.ThumbDown, tr("Не нравится", "Dislike"), tint = dislikeTint, modifier = Modifier.size(20.dp))
                         state.dislikes?.let {
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(8.dp))
                             Text(Format.compact(it + if (disliked) 1 else 0, lang), style = ActionText, color = dislikeTint)
                         }
                     }
@@ -453,7 +453,7 @@ fun SubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
     ) {
         if (subscribed) {
             Icon(TubeIcons.Bell, null, tint = fg, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(8.dp))
         }
         Text(if (subscribed) tr("Вы подписаны", "Subscribed") else tr("Подписаться", "Subscribe"), style = ActionText, color = fg)
     }
@@ -467,11 +467,11 @@ fun ActionPill(icon: androidx.compose.ui.graphics.vector.ImageVector, text: Stri
             .height(36.dp)
             .bouncyClickable(pressedScale = 0.94f, onClick = onClick)
             .background(TubeTheme.colors.chip, Shapes.Pill)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, tint = TubeTheme.colors.textPrimary, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(8.dp))
         Text(text, style = ActionText, color = TubeTheme.colors.textPrimary)
     }
 }
@@ -520,7 +520,7 @@ private fun Description(details: com.tube.player.youtube.VideoDetails, onSeek: (
             Text(tr("Главы", "Chapters"), style = CardTitle, color = colors.textPrimary)
             details.chapters.forEach { c ->
                 Row(
-                    Modifier.fillMaxWidth().bouncyClickable(pressedScale = 0.98f) { onSeek(c.startSeconds * 1000L) }.padding(vertical = 6.dp),
+                    Modifier.fillMaxWidth().bouncyClickable(pressedScale = 0.98f) { onSeek(c.startSeconds * 1000L) }.padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(Format.duration(c.startSeconds.toLong()).ifEmpty { "0:00" }, style = ActionText, color = accent)

@@ -72,11 +72,11 @@ private fun UpdateBannerRow(state: UpdateState, release: Release, onOpen: () -> 
             .padding(horizontal = 12.dp, vertical = 4.dp)
             .background(colors.accent.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
             .bouncyClickable(pressedScale = 0.98f, onClick = onOpen)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(TubeIcons.Bolt, null, tint = colors.accent, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(12.dp))
         Text(
             when (state) {
                 is UpdateState.Downloading -> tr("Скачивание ${(state.progress * 100).toInt()}%", "Downloading ${(state.progress * 100).toInt()}%")
@@ -102,7 +102,7 @@ fun UpdateSheet(state: UpdateState, onCheck: () -> Unit, onDownload: (Release) -
     val release = state.release
     Column(
         Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SheetTitle(if (release != null) "Tube Player ${release.version}" else tr("Обновления", "Updates"))
         val status = when (state) {
@@ -155,7 +155,7 @@ private fun NotesShutter(section: NotesSection, startExpanded: Boolean) {
             Modifier
                 .fillMaxWidth()
                 .bouncyClickable(pressedScale = 0.99f) { expanded = !expanded }
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -171,7 +171,7 @@ private fun NotesShutter(section: NotesSection, startExpanded: Boolean) {
             Icon(TubeIcons.ChevronDown, null, tint = colors.textSecondary, modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = rotation })
         }
         AnimatedVisibility(expanded, enter = expandVertically(Anim.move()) + fadeIn(Anim.fade()), exit = shrinkVertically(Anim.move()) + fadeOut(Anim.out())) {
-            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 section.items.forEach { item ->
                     Row {
                         Text("•", style = MaterialTheme.typography.bodyMedium, color = colors.accent)

@@ -75,7 +75,8 @@ class Feed(
                     val merged = (items + result.items).distinctBy { it.url }
                     val added = merged.size > items.size
                     items = merged
-                    end = result.next == null || result.items.isEmpty()
+                    // Пустая страница (всё просмотрено, похожие не загрузились) — ещё не конец, если есть следующая.
+                    end = result.next == null
                     if (added || end) break
                 }
                 next = current

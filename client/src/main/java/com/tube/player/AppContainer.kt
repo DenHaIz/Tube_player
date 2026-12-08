@@ -103,18 +103,52 @@ class AppContainer(context: Context) {
     /** Видимых экранов приложения сейчас (считает PlayerApp). */
     @Volatile var startedActivities = 0
 
+    private var recoverJob: kotlinx.coroutines.Job? = null
+
+    /** Через [delayMs] (связь успевает подняться) — перезапустить видео, если оно с ошибкой или застряло. */
+    @Synchronized
+    private fun recoverPlayback(delayMs: Long) {
+        // Плеер не создан — нечего перезапускать (и создавать его ради этого не нужно).
+        if (!playbackLazy.isInitialized()) return
+        recoverJob?.cancel()
+        recoverJob = scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+            kotlinx.coroutines.delay(delayMs)
+            playback.recover()
+        }
+    }
+
     fun start() {
         bypass.httpClient = { http }
         // Плеер не создаётся ради проверки (ExoPlayer — только на главном потоке): не создан — значит, не играет.
         bypass.idle = { startedActivities == 0 && !(playbackLazy.isInitialized() && playback.playingNow) }
         bypass.start()
         scope.launch {
-            proxy.endpoint.map { it?.port }.distinctUntilChanged().drop(1).collect { http.connectionPool.evictAll() }
+            proxy.endpoint.map { it?.port }.distinctUntilChanged().drop(1).collect { port ->
+                http.connectionPool.evictAll()
+                // Новая стратегия поднялась — видео, сорвавшееся на старой, продолжается само.
+                if (port != null) recoverPlayback(RECOVER_AFTER_SWITCH_MS)
+            }
+        }
+        scope.launch {
+            // Сменилась сеть (Wi-Fi ↔ мобильная) — старые соединения мертвы; видео перезапускается с того же места.
+            network.current.map { it?.key }.distinctUntilChanged().drop(1).collect { key ->
+                if (key != null) {
+                    http.connectionPool.evictAll()
+                    recoverPlayback(RECOVER_AFTER_NETWORK_MS)
+                }
+            }
         }
         scope.launch {
             settings.map { it?.language }.distinctUntilChanged().collect { lang ->
                 if (lang != null) repository.setLocale(if (lang == AppLanguage.English) "en" else "ru", "RU")
             }
         }
+    }
+
+    private companion object {
+        /** После смены стратегии прокси уже поднят — почти сразу. */
+        const val RECOVER_AFTER_SWITCH_MS = 500L
+        /** После смены сети она «дрожит» пару секунд (DHCP, DNS). */
+        const val RECOVER_AFTER_NETWORK_MS = 2_500L
     }
 }

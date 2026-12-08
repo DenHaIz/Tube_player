@@ -263,7 +263,7 @@ fun TextAction(text: String, onClick: () -> Unit) {
         text,
         style = MaterialTheme.typography.labelLarge,
         color = TubeTheme.colors.accent,
-        modifier = Modifier.bouncyClickable(pressedScale = 0.92f, onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
+        modifier = Modifier.bouncyClickable(pressedScale = 0.92f, onClick = onClick).padding(horizontal = 12.dp, vertical = 12.dp),
     )
 }
 

@@ -99,6 +99,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val used = HashSet<String>()
         var pages = 0
         val random = kotlin.random.Random(System.nanoTime())
+        /** Лучшие из похожих прошлых страниц — зёрна «второго шага», когда история кончилась (короткая история). */
+        val discovered = LinkedHashSet<String>()
+        /** Видео подписок, уже попавшие в эту ленту, — на следующих страницах другие. */
+        val shownSubs = HashSet<String>()
     }
     private var forYouSession = ForYouSession()
 
@@ -115,7 +119,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val local = if (historyUrls().isEmpty()) emptyList() else localPage(session)
-        val items = local.ifEmpty { trending(session) }
+        // Истории ещё нет — свежие видео подписок (если есть) вперемешку с трендами, а не только чужой тренд.
+        val items = local.ifEmpty { starter(session) }
         shown.remember(items.take(ShownStore.TOP).mapNotNull { (it as? VideoItem)?.id })
         return Paged(items, if (local.isNotEmpty() && hasMoreLocal(session)) Page(LOCAL_PAGE) else null)
     }
@@ -130,10 +135,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return Paged(items, if (hasMoreLocal(session)) Page(LOCAL_PAGE) else null)
     }
 
-    private fun historyUrls() = container.library.history.items.value.map { it.video.url }
+    /** Просмотренное для зёрен — без Shorts, если они скрыты (их «похожие» почти целиком тоже Shorts). */
+    private fun historyUrls() = container.library.history.items.value
+        .filter { !(hideShorts.value && it.video.short) }
+        .map { it.video.url }
 
     private fun hasMoreLocal(session: ForYouSession) =
-        session.pages < ForYouMix.MAX_PAGES && historyUrls().distinct().take(ForYouMix.HISTORY_WINDOW).any { it !in session.used }
+        session.pages < ForYouMix.MAX_PAGES &&
+            (historyUrls().distinct().take(ForYouMix.HISTORY_WINDOW).any { it !in session.used } || session.discovered.any { it !in session.used })
 
     /**
      * Страница своей подборки: похожие на новые зёрна (только запрос `next`, без извлечения видео — 3 полных
@@ -141,23 +150,41 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun localPage(session: ForYouSession): List<FeedItem> {
         val first = session.pages == 0
-        val seeds = ForYouMix.seeds(historyUrls(), session.used, ForYouMix.SEEDS_PER_PAGE, session.random)
+        var seeds = ForYouMix.seeds(historyUrls(), session.used, ForYouMix.SEEDS_PER_PAGE, session.random)
+        // История кончилась — похожие на лучшие найденные раньше (второй шаг): лента не обрывается на 20 карточках.
+        if (seeds.size < ForYouMix.SEEDS_PER_PAGE) {
+            seeds = seeds + session.discovered.filter { it !in session.used && it !in seeds }.take(ForYouMix.SEEDS_PER_PAGE - seeds.size)
+        }
         session.used += seeds
         session.pages++
         val watched = container.library.history.items.value.map { it.video.id }.toSet()
-        val related = viewModelScopeAsync(seeds) { url -> repo.related(url).filterIsInstance<VideoItem>() }
-        val subs = if (first) listOf(subscriptionFresh(session, watched)) else emptyList()
+        val hide = hideShorts.value
+        val related = viewModelScopeAsync(seeds) { url -> repo.related(url).filterIsInstance<VideoItem>().filter { !(hide && it.short) } }
+        // Первые два похожих каждого зерна — кандидаты в зёрна следующих страниц.
+        related.forEach { list -> list.take(2).forEach { session.discovered += it.url } }
+        // Свежие видео подписок — понемногу на каждой странице, а не все на первой.
+        val subs = listOf(subscriptionFresh(session, watched, limit = if (first) 8 else 4))
         return ForYouMix.mix(related + subs, watched, shown.recent(), session.random)
     }
 
     /** Свежие видео подписок: из уже загруженной ленты подписок, иначе — RSS трёх случайных каналов. */
-    private suspend fun subscriptionFresh(session: ForYouSession, watched: Set<String>): List<VideoItem> {
+    private suspend fun subscriptionFresh(session: ForYouSession, watched: Set<String>, limit: Int = 12): List<VideoItem> {
         val loaded = subscriptionsFeed.state.items.filterIsInstance<VideoItem>()
         val videos = loaded.ifEmpty {
             val channels = container.library.subscriptions.items.value.shuffled(session.random).take(3).map { it.channel.url }
             viewModelScopeAsync(channels) { url -> repo.feed(url) }.flatten()
         }
-        return ForYouMix.freshFromSubscriptions(videos, watched, System.currentTimeMillis(), session.random)
+        val hide = hideShorts.value
+        return ForYouMix.freshFromSubscriptions(videos.filter { !(hide && it.short) }, watched + session.shownSubs, System.currentTimeMillis(), session.random, limit = limit)
+            .also { picked -> session.shownSubs += picked.map { it.id } }
+    }
+
+    /** Без истории: свежие видео подписок (если есть) вместе с трендами музыки и игр. */
+    private suspend fun starter(session: ForYouSession): List<FeedItem> {
+        val watched = emptySet<String>()
+        val subs = if (container.library.subscriptions.items.value.isEmpty()) emptyList() else subscriptionFresh(session, watched, limit = 24)
+        val trend = if (subs.size >= 24) emptyList() else runCatching { trending(session) }.getOrElse { e -> if (subs.isEmpty()) throw e else emptyList() }
+        return ForYouMix.mix(listOf(subs, trend), watched, shown.recent(), session.random)
     }
 
     /** Без истории: музыка и игры в тренде вперемешку (каждый раз в другом порядке). */

@@ -19,7 +19,7 @@ import kotlin.random.Random
 object ForYouMix {
     const val HISTORY_WINDOW = 40
     const val SEEDS_PER_PAGE = 3
-    const val MAX_PAGES = 6
+    const val MAX_PAGES = 8
 
     /**
      * Зёрна для страницы: на первой — всегда самое свежее просмотренное (лента отзывается на просмотр сразу),
@@ -53,11 +53,22 @@ object ForYouMix {
         shown: Set<String>,
         random: Random,
         block: Int = 4,
+        perChannel: Int = 2,
     ): List<FeedItem> {
         val shuffled = lists.map { list -> list.chunked(block).flatMap { it.shuffled(random) } }
-        val all = MainViewModel.interleave(shuffled).filter { it !is VideoItem || it.id !in watched }
+        val all = MainViewModel.interleave(shuffled).filter { it !is VideoItem || it.id !in watched }.distinctBy { it.url }
         val (old, fresh) = all.partition { it is VideoItem && it.id in shown }
-        return fresh + old
+        // Не больше [perChannel] видео одного канала в начале страницы: похожие часто забиты одним каналом
+        // (сериал, подкаст). Лишние — в конец страницы, перед показанными недавно.
+        val count = HashMap<String, Int>()
+        val (spread, extra) = fresh.partition { item ->
+            val video = item as? VideoItem ?: return@partition true
+            val channel = video.channelUrl ?: video.channel ?: return@partition true
+            val n = (count[channel] ?: 0) + 1
+            count[channel] = n
+            n <= perChannel
+        }
+        return spread + extra + old
     }
 
     /** Свежие (до [days] дней) непросмотренные видео подписок — по одному-два от канала, не больше [limit]. */

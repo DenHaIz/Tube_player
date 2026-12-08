@@ -534,7 +534,7 @@ fun PlayerView(
                         Format.millis(holdTarget) + " / " + Format.millis(progress.duration),
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
-                        modifier = Modifier.padding(top = 6.dp),
+                        modifier = Modifier.padding(top = 8.dp),
                     )
                 }
             }
@@ -547,11 +547,11 @@ fun PlayerView(
             exit = fadeOut(Anim.out()),
         ) {
             Row(
-                Modifier.background(Color.Black.copy(alpha = 0.6f), RoundedPill).padding(horizontal = 14.dp, vertical = 6.dp),
+                Modifier.background(Color.Black.copy(alpha = 0.6f), RoundedPill).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("2×", style = MaterialTheme.typography.labelLarge, color = Color.White)
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Icon(TubeIcons.Forward, null, tint = Color.White, modifier = Modifier.size(18.dp))
             }
         }
@@ -601,7 +601,7 @@ fun PlayerView(
         ) {
             skipped?.let {
                 Row(
-                    Modifier.background(Color.Black.copy(alpha = 0.7f), RoundedPill).padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    Modifier.background(Color.Black.copy(alpha = 0.7f), RoundedPill).padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(tr("Пропущено: ", "Skipped: ") + lang.pick(it.category.ru, it.category.en), style = MaterialTheme.typography.labelLarge, color = Color.White)

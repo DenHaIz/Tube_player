@@ -131,7 +131,10 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
     }
 
     val hazeState = rememberHazeState()
-    var sheet by rememberSaveable { mutableStateOf(initialSheet) }
+    // Настройки — отдельный полноэкранный слой: окна, открытые из них (аккаунт, обход, обновления), ложатся поверх,
+    // а после закрытия снова видны настройки.
+    var settingsOpen by rememberSaveable { mutableStateOf(initialSheet == Sheet.Settings) }
+    var sheet by rememberSaveable { mutableStateOf(if (initialSheet == Sheet.Settings) Sheet.None else initialSheet) }
     val account by vm.account.collectAsStateWithLifecycle()
     val hideShorts = settings.hideShorts
     val subscriptions by vm.subscriptions.collectAsStateWithLifecycle()
@@ -219,22 +222,39 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
                 bottom = insets.calculateBottomPadding() + tvV + (if (rail) 0.dp else BottomBarHeight) + (if (hasMini) MiniHeight + (if (maxWidth >= 600.dp) MiniCardExtra else 0.dp) else 0.dp) + 8.dp,
             )
             val key: Any = route ?: vm.tab
+            val tabStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+            // Состояние закрытых экранов (канал, поиск) не копится: хранится только у вкладок.
+            val previousRoute = remember { arrayOfNulls<Any>(1) }
+            androidx.compose.runtime.DisposableEffect(route) {
+                val left = previousRoute[0]
+                previousRoute[0] = route
+                if (left != null && left != route) tabStates.removeState("route_$left")
+                onDispose { }
+            }
             Box(Modifier.fillMaxSize().onFocusChanged { baseHasFocus = it.hasFocus }.focusGroup()) {
             Box(Modifier.fillMaxSize().focusRequester(contentFocus).focusRestorer().focusGroup()) {
                 AnimatedContent(
                     key,
                     transitionSpec = {
-                        // Вкладки — мягкая смена; экраны поверх (канал, поиск) — короткий сдвиг в сторону открытия.
-                        if (targetState is Tab && initialState is Tab) {
-                            fadeIn(Anim.fade()) togetherWith fadeOut(Anim.out())
+                        // Как в iOS: вкладки — лёгкий сдвиг (≈5% ширины) в сторону выбранной вкладки с затуханием;
+                        // экраны поверх (канал, поиск) — сдвиг подлиннее и мягче (push), назад — зеркально.
+                        val from = initialState
+                        val to = targetState
+                        if (to is Tab && from is Tab) {
+                            val right = to.ordinal > from.ordinal
+                            (fadeIn(Anim.fade()) + slideInHorizontally(Anim.move()) { if (right) it / 20 else -it / 20 }) togetherWith
+                                (fadeOut(Anim.out()) + slideOutHorizontally(Anim.move()) { if (right) -it / 28 else it / 28 })
                         } else {
-                            val forward = targetState is Route
-                            (fadeIn(Anim.fade()) + slideInHorizontally(Anim.move()) { if (forward) it / 10 else -it / 10 }) togetherWith
-                                (fadeOut(Anim.out()) + slideOutHorizontally(Anim.move()) { if (forward) -it / 14 else it / 14 })
+                            val forward = to is Route
+                            (fadeIn(Anim.fade()) + slideInHorizontally(Anim.push()) { if (forward) it / 8 else -it / 8 }) togetherWith
+                                (fadeOut(Anim.out()) + slideOutHorizontally(Anim.push()) { if (forward) -it / 12 else it / 12 })
                         }
                     },
                     label = "screen",
                 ) { target ->
+                    // Вкладки помнят прокрутку и своё состояние между переключениями: раньше каждая строилась заново —
+                    // лента прыгала наверх, а карточки перестраивались на глазах (рывок при смене «Главная» ↔ «Подписки»).
+                    tabStates.SaveableStateProvider(if (target is Tab) "tab_${target.name}" else "route_$target") {
                     when (target) {
                         Tab.Home -> {
                             val feed = vm.homeFeed(vm.section)
@@ -291,6 +311,7 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
                             }, onClose = { vm.back() }, email = vm.loginEmail, waiting = bypass !is com.tube.player.net.BypassStatus.Off)
                         }
                     }
+                    }
                 }
             }
 
@@ -308,7 +329,7 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
                     onBack = { vm.back() },
                     bypass = bypass,
                     onBypass = { sheet = Sheet.Bypass },
-                    onSettings = { sheet = Sheet.Settings },
+                    onSettings = { settingsOpen = true },
                     canGoBack = route != null,
                     account = account,
                 )
@@ -324,7 +345,7 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
                         vm, railChanged, bypass, account,
                         onSearch = { vm.push(Route.Search) },
                         onBypass = { sheet = Sheet.Bypass },
-                        onSettings = { sheet = Sheet.Settings },
+                        onSettings = { settingsOpen = true },
                         tv = tv,
                         modifier = Modifier.focusRequester(railFocus).focusRestorer().focusGroup(),
                     )
@@ -374,7 +395,7 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
             }
 
             val close = { sheet = Sheet.None }
-            GlassSheet(sheet == Sheet.Settings, close, solid = true, dockToSide = true) {
+            GlassSheet(settingsOpen, { settingsOpen = false }, fullScreen = true) {
                 SettingsSheet(
                     settings, account, vm::settingsAction,
                     onAccount = { sheet = Sheet.Account }, onBypass = { sheet = Sheet.Bypass },
@@ -481,8 +502,8 @@ fun Logo(size: Dp, modifier: Modifier = Modifier) {
             quadraticTo(x(40f), y(32f), x(40f), y(43f))
             close()
         }
-        drawPath(path, Color(0xFFE6D3B3), style = Stroke(width = 7f * k, join = StrokeJoin.Round))
-        drawPath(path, Color(0xFFBCA4F7))
+        drawPath(path, Color(0xFFDCCFB9), style = Stroke(width = 7f * k, join = StrokeJoin.Round))
+        drawPath(path, Color(0xFFB4A7D9))
     }
 }
 
@@ -497,7 +518,7 @@ fun Brand(compact: Boolean, animate: Boolean, modifier: Modifier = Modifier) {
     val style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp)
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         Logo(24.dp)
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(8.dp))
         Text("Tube", style = style, color = TubeTheme.colors.textPrimary, maxLines = 1, softWrap = false)
         AnimatedVisibility(
             player,
@@ -651,9 +672,10 @@ private fun TopBar(
             } else {
                 Spacer(Modifier.weight(1f))
                 if (!rail) {
-                    BypassButton(bypass, onBypass)
-                    BarIcon(TubeIcons.Search, tr("Поиск", "Search"), onOpenSearch)
-                    SettingsButton(account, onSettings)
+                    // Крупнее прежних 24dp, но в те же 56dp панели: кнопки 52dp, значки 28dp, аватар 32dp.
+                    BypassButton(bypass, onBypass, size = 52.dp, icon = 28.dp)
+                    BarIcon(TubeIcons.Search, tr("Поиск", "Search"), onOpenSearch, size = 52.dp, iconSize = 28.dp)
+                    SettingsButton(account, onSettings, size = 52.dp, icon = 28.dp)
                 }
             }
             }
@@ -715,7 +737,7 @@ private fun NavRail(
             // Логотип — кнопка: маленькое меню с обходом и настройками (точка — состояние обхода).
             BrandMenu(railChanged, bypass, account, onBypass, onSettings)
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
         // Поиск — крупная кнопка на подложке; ниже — линия и вкладки.
         Box(
             Modifier
@@ -770,7 +792,7 @@ private fun BrandMenu(
             Brand(compact = true, animate = railChanged, modifier = Modifier.wrapContentWidth(unbounded = true))
         }
         // Точка состояния обхода — у логотипа, а не у самого края экрана.
-        StatusDot(bypassDot(bypass), Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 6.dp))
+        StatusDot(bypassDot(bypass), Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp))
         androidx.compose.material3.DropdownMenu(
             expanded = open,
             onDismissRequest = { open = false },
@@ -876,7 +898,7 @@ private fun BottomArea(vm: MainViewModel, state: com.tube.player.player.Playback
                 Column(
                     if (card) {
                         Modifier
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
                             .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                             // Непрозрачная: лента под ней не просвечивает.
                             .background(colors.background)

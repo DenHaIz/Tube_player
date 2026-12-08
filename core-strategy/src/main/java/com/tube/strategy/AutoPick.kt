@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -58,6 +59,18 @@ class AutoPick(
 
     /** Строки журнала последнего подбора: итог по каждому узлу. */
     val log = MutableStateFlow<List<String>>(emptyList())
+
+    init {
+        // Журнал подбора — и в logcat (тег TubePick): по нему видно, что режет сеть, без экрана приложения.
+        scope.launch {
+            var printed = 0
+            log.collect { lines ->
+                if (lines.size < printed) printed = 0
+                lines.drop(printed).forEach { android.util.Log.i("TubePick", it) }
+                printed = lines.size
+            }
+        }
+    }
 
     /** Идущий подбор — запущенный кнопкой или сторожем; «Стоп» отменяет любой. */
     @Volatile private var active: Job? = null
@@ -201,9 +214,16 @@ class AutoPick(
                         early.cancel()
                     }
                 }
-                tester.run(candidates, quick, blockUdp).collect { event ->
+                // Первый круг останавливается, когда прошедших набралось [ENOUGH_PASSED]: кандидаты упорядочены по опыту,
+                // дальше — маловероятные, а прошедшие всё равно идут во второй, полный круг (качество отбора то же).
+                val scores = ArrayList<StrategyScore>()
+                tester.run(candidates, quick, blockUdp).transformWhile { event ->
+                    emit(event)
+                    event !is TestEvent.Progress || scores.count { it.works } + (if (event.score.works) 1 else 0) < ENOUGH_PASSED
+                }.collect { event ->
                     when (event) {
                         is TestEvent.Progress -> {
+                            scores += event.score
                             results.update(key) { it.copy(scores = it.scores + (event.score.strategy.id to event.score)) }
                             log.update { it + describe(event.score) }
                             _progress.update { it.copy(done = event.done) }
@@ -212,10 +232,33 @@ class AutoPick(
                         is TestEvent.Finished -> ranking = event.ranking
                     }
                 }
+                if (ranking.isEmpty()) {
+                    ranking = StrategyTester.rank(scores)
+                    log.update { it + "first round stopped early: ${scores.count { s -> s.works }} passed of ${scores.size} tested" }
+                    // Полоса не застревает на «40 из 93»: всего — сколько проверено, плюс второй круг.
+                    _progress.update { it.copy(total = scores.size, done = scores.size) }
+                }
                 early.close()
                 // Перебор закончился, а ранний выбор ещё ничего не нашёл — дальше всё проверит второй круг.
                 if (!applied.get()) earlyJob?.cancel()
                 full = fullJob.await()
+            }
+            // Ничего не прошло, а почти все провалы — тайм-ауты без единого байта: так выглядит забитый канал
+            // (узкий Wi-Fi до Google не тянет несколько проверок сразу), а не блокировка всех стратегий.
+            // Лучшие по опыту кандидаты перепроверяются по одной — без соседей.
+            if (ranking.none { it.works } && ranking.count(::timedOut) * 2 > ranking.size) {
+                log.update { it + "nothing passed, mostly timeouts — congestion? re-testing one by one" }
+                val single = StrategyTester(context, parallelism = 1, fakeSni = settings.fakeSni())
+                val retested = ArrayList<StrategyScore>()
+                for (strategy in candidates.take(RETEST_LIMIT)) {
+                    val score = single.testOne(strategy, quick, blockUdp)
+                    retested += score
+                    results.update(key) { it.copy(scores = it.scores + (score.strategy.id to score)) }
+                    log.update { it + ("single " + describe(score)) }
+                    if (retested.count { it.works } >= RETEST_ENOUGH) break
+                }
+                val byId = retested.associateBy { it.strategy.id }
+                ranking = StrategyTester.rank(ranking.map { byId[it.strategy.id] ?: it } + retested.filter { r -> ranking.none { it.strategy.id == r.strategy.id } })
             }
             // Ранний выбор не успел — первая стратегия, прошедшая второй круг, включается сразу.
             return verify(key, tester, ranking, full, blockUdp) { score ->
@@ -268,7 +311,7 @@ class AutoPick(
         return score
     }
 
-    private suspend fun tester() = StrategyTester(context, fakeSni = settings.fakeSni())
+    private suspend fun tester() = StrategyTester(context, parallelism = PICK_PARALLELISM, fakeSni = settings.fakeSni())
 
     /** Итог — тому, кто ждёт; его ошибка (например, служба уже остановлена) не роняет подбор и приложение. */
     private suspend fun deliver(callback: suspend (StrategyScore) -> Unit, score: StrategyScore) {
@@ -283,6 +326,21 @@ class AutoPick(
 
     companion object {
         private const val VERIFY_LIMIT = 12
+        /** Столько прошедших первый круг — достаточно, остальные кандидаты не перебираются. */
+        private const val ENOUGH_PASSED = 8
+        /**
+         * Стратегий одновременно в первом круге. Больше — быстрее, но каждая качает с YouTube: в узком канале
+         * (офисный Wi-Fi до Google) 6–10 сразу забивали его, и все проверки уходили в тайм-аут.
+         */
+        private const val PICK_PARALLELISM = 4
+        /** Сколько лучших по опыту перепроверять по одной, если канал, похоже, забит. */
+        private const val RETEST_LIMIT = 16
+        /** Хватит, когда по одной прошло столько. */
+        private const val RETEST_ENOUGH = 3
+
+        /** Провал по тайм-ауту без единого байта на всех проверках. */
+        fun timedOut(score: StrategyScore): Boolean = score.startError == null && score.results.isNotEmpty() &&
+            score.results.all { !it.ok && it.bytes == 0 && (it.error?.contains("imeout") == true || it.error?.contains("timed out") == true) }
         private const val MIN_BACKOFF_MS = 2 * 60_000L
         private const val MAX_BACKOFF_MS = 30 * 60_000L
         private const val VERIFY_PARALLELISM = 3

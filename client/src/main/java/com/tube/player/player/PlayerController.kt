@@ -337,6 +337,41 @@ class PlayerController(
         }
     }
 
+    /**
+     * Связь вернулась другой дорогой (сменилась сеть или стратегия обхода): видео с ошибкой сети или застрявшее
+     * на загрузке запускается заново с того же места — без нажатия «Повторить». Идущее и на паузе не трогается.
+     */
+    fun recover() {
+        val s = _state.value
+        // Идёт загрузка или обновление просроченных ссылок (403) — оно само подготовит плеер.
+        if (s.item == null || s.loading || loadJob?.isActive == true) return
+        val failed = player.playerError?.errorCode in NetworkErrors
+        // «Застряло» — ждёт данных, а в буфере почти ничего: при мягкой смене стратегии буфер есть, видео идёт дальше.
+        val stuck = player.playbackState == Player.STATE_BUFFERING && player.playWhenReady &&
+            player.bufferedPosition - player.currentPosition < 1_000
+        if (!failed && !stuck) return
+        retried = false
+        val details = s.details
+        if (details?.info != null) {
+            val position = if (s.item.live) C.TIME_UNSET else player.currentPosition
+            _state.update { it.copy(error = null) }
+            prepare(details, position)
+        } else {
+            retry()
+        }
+    }
+
+    private companion object {
+        /** Ошибки связи: после смены сети или стратегии их стоит повторить (а «видео недоступно» — нет). */
+        val NetworkErrors = setOf(
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+            PlaybackException.ERROR_CODE_TIMEOUT,
+        )
+    }
+
     fun savePosition() {
         val item = _state.value.item ?: return
         if (item.live || player.duration <= 0) return

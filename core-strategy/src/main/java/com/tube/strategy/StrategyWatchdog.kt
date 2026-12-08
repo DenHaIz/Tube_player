@@ -57,6 +57,8 @@ class StrategyWatchdog(
     private val firstCheckMs: Long = FIRST_CHECK_MS,
     /** Сигналы о сбоях в живом трафике приложения; null — только по расписанию (VPN). */
     private val trouble: Flow<Unit>? = null,
+    /** «Проверить сейчас» — без пауз между проверками (пользователь вернул выбор сторожу). */
+    private val checkNow: Flow<Unit>? = null,
     private val checkIntervalMs: Long = CHECK_INTERVAL_MS,
     /** Приложение без дела (свёрнуто, ничего не играет): плановые проверки пропускаются, сбои — по-прежнему будят. */
     private val idle: () -> Boolean = { false },
@@ -91,6 +93,8 @@ class StrategyWatchdog(
         if (autoPick.running && autoPick.isBackground) autoPick.receiver = ::deliverPick
         val troubled = Channel<Unit>(Channel.CONFLATED)
         trouble?.let { flow -> launch { flow.collect { troubled.trySend(Unit) } } }
+        val forced = Channel<Unit>(Channel.CONFLATED)
+        checkNow?.let { flow -> launch { flow.collect { forced.trySend(Unit) } } }
         var lastKey = network.current.value?.key
         // Срок следующей проверки — абсолютный: сигналы о сбоях его не отодвигают.
         var deadline = System.currentTimeMillis() + firstCheckMs
@@ -100,6 +104,7 @@ class StrategyWatchdog(
             val woke = select {
                 networkChanged.onReceive { Wake.Network }
                 troubled.onReceive { Wake.Trouble }
+                forced.onReceive { Wake.Force }
                 onTimeout((deadline - System.currentTimeMillis()).coerceAtLeast(0)) { Wake.Timer }
             }
             if (woke == Wake.Network) kotlinx.coroutines.delay(NETWORK_SETTLE_MS)
@@ -154,6 +159,12 @@ class StrategyWatchdog(
             lastCheckAt = System.currentTimeMillis()
             deadline = lastCheckAt + checkIntervalMs
             onStatus(WatchdogStatus(lastCheckAt, ok))
+            android.util.Log.i(
+                "TubeWatchdog",
+                "$currentId ok=$ok online=$online whitelist=$whitelisted: " + checks.joinToString("; ") { r ->
+                    r.probe.host + if (r.ok) " ok ${r.millis}ms" else " FAIL ${r.bytes}B ${r.error.orEmpty()}"
+                },
+            )
             if (ok) {
                 autoPick.clearWhitelist()
                 quietUntil = 0
@@ -211,7 +222,7 @@ class StrategyWatchdog(
         return checkCurrent(results.of(key)?.videoHost)
     }
 
-    private enum class Wake { Network, Trouble, Timer }
+    private enum class Wake { Network, Trouble, Force, Timer }
 
     private suspend fun checkCurrent(videoHost: String?): List<ProbeResult> =
         StrategyTester(context).checkThrough(proxyPort, autoPick.plan.full(videoHost))

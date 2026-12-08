@@ -13,9 +13,11 @@ LOCAL_SRC_FILES := \
     byedpi/desync.c \
     byedpi/mpool.c \
     byedpi/extend.c \
-    tube_dns.c
+    tube_dns.c \
+    tube_net.c
 LOCAL_C_INCLUDES := $(LOCAL_PATH)/byedpi
 LOCAL_CFLAGS := -std=c99 -O2 -D_DEFAULT_SOURCE -Wall -Wno-unused -Wno-unused-parameter
-# getaddrinfo → резолвинг через DNS-сервер приложения (DoH), см. tube_dns.c.
-LOCAL_LDFLAGS := -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 -Wl,--wrap=getaddrinfo
+# getaddrinfo → резолвинг через DNS-сервер приложения (DoH), см. tube_dns.c;
+# setsockopt → больше повторов SYN при соединении, см. tube_net.c.
+LOCAL_LDFLAGS := -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 -Wl,--wrap=getaddrinfo -Wl,--wrap=setsockopt
 include $(BUILD_EXECUTABLE)

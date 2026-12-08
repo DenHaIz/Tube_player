@@ -133,7 +133,7 @@ fun Thumbnail(video: VideoItem, modifier: Modifier = Modifier, progress: Float =
                     .align(Alignment.BottomEnd)
                     .padding(8.dp)
                     .background(if (video.live) colors.danger else Color.Black.copy(alpha = 0.72f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
             )
         }
         if (progress > 0.02f) {
@@ -217,7 +217,7 @@ fun PlaylistCard(playlist: PlaylistItem, onClick: () -> Unit, modifier: Modifier
                     .align(Alignment.BottomEnd)
                     .padding(8.dp)
                     .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(TubeIcons.Library, null, tint = Color.White, modifier = Modifier.size(14.dp))
@@ -465,7 +465,7 @@ fun FilterChip(text: String, active: Boolean, onClick: () -> Unit, modifier: Mod
     ) {
         if (icon != null) {
             Icon(icon, null, tint = fg, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(8.dp))
         }
         Text(text, style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium), color = fg, maxLines = 1)
         if (onClear != null) {
@@ -496,6 +496,6 @@ fun Pill(text: String, modifier: Modifier = Modifier, color: Color = Color.Black
         text,
         style = MaterialTheme.typography.labelLarge,
         color = textColor,
-        modifier = modifier.background(color, Shapes.Pill).padding(horizontal = 10.dp, vertical = 4.dp),
+        modifier = modifier.background(color, Shapes.Pill).padding(horizontal = 12.dp, vertical = 4.dp),
     )
 }

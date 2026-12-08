@@ -29,6 +29,39 @@ object Strategies {
      * в пределах возможностей byedpi без root.
      */
     val builtIn: List<Strategy> = listOf(
+        // Декабрь 2026: Flowseal 2.0.0 (03.12) и Zapret-Manager (05.12) перешли для googlevideo на multidisorder
+        // по середине домена без фейков — фейки на видеоузлах «проходят тест», но видео ползёт ~17 КБ/с.
+        // Позиции — от конца SNI (+se): midsld в «googlevideo.com» = −10, midsld−1 = −11, sld+2 = −13, endhost−3 = −3.
+        Strategy(
+            "ws_disorder", "WS DISORDER",
+            "-d1 -d-11+se",
+            "Перемешивание по середине домена без фейков — как «Youtube WS» Flowseal 2.0.0, декабрь 2026",
+            "Disorder at mid-domain with no fakes — like Flowseal 2.0.0 “Youtube WS”, December 2026",
+        ),
+        Strategy(
+            "ws_disorder2", "WS DISORDER 2",
+            "-d1 -d-13+se -d-8+se -d-3+se",
+            "Перемешивание в трёх точках домена — ws-disorder2 Flowseal, работает на роутерах (декабрь 2026)",
+            "Disorder at three domain points — Flowseal ws-disorder2, works on routers (December 2026)",
+        ),
+        Strategy(
+            "gv_midsld", "GVIDEO MIDSLD",
+            "-d1 -d-10+se",
+            "Перемешивание ровно по середине домена — gVideo3 Zapret-Manager, декабрь 2026",
+            "Disorder exactly at mid-domain — Zapret-Manager gVideo3, December 2026",
+        ),
+        Strategy(
+            "gv_host1", "GVIDEO HOST+1",
+            "-d1+s -d-10+se",
+            "Перемешивание от начала имени и по середине домена — gVideo7 Zapret-Manager",
+            "Disorder from the host start and at mid-domain — Zapret-Manager gVideo7",
+        ),
+        Strategy(
+            "gv_kyber_multi", "GVIDEO KYBER",
+            "-f1 -t5 -l @fake/tls_clienthello_vk_com_kyber.bin -Qr -d1 -d-16+se -d-9+se -d-4+se",
+            "Фейк vk.com с Kyber и многоточечное перемешивание — gVideo1 без фейка google.com",
+            "vk.com Kyber fake plus multi-point disorder — gVideo1 without the google.com fake",
+        ),
         Strategy(
             "rtk_multisplit", "MULTISPLIT OOB",
             "-o1 -s1+s -s3+s -s6+s -s9+s -s12+s -s15+s -s20+s -s30+s -a1",
@@ -285,7 +318,8 @@ object Strategies {
     /** Фейк с именем www.google.com: с августа 2026 ТСПУ его узнаёт — такие стратегии проверяются последними. */
     fun usesGoogleFake(s: Strategy): Boolean = "www_google_com" in s.args
 
-    val default: Strategy get() = builtIn.first()
+    // По умолчанию — проверенная годами строка, а не новые декабрьские (они впереди списка для подбора).
+    val default: Strategy get() = builtIn.first { it.id == "rtk_multisplit" }
 
     fun byId(id: String): Strategy? = all.firstOrNull { it.id == id }
 }

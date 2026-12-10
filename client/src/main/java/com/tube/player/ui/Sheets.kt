@@ -260,6 +260,11 @@ fun BypassSheet(
     var filter by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(StrategyFilter.Working) }
     val current = (status as? BypassStatus.Running)?.strategy?.id ?: if (status == BypassStatus.Starting) last.value?.id else null
     val scores = results?.scores.orEmpty()
+    // Текущая стратегия сейчас работает (проверка сторожа или настоящий запрос приложения прошли) — в списке она
+    // «работает», даже если старая оценка подбора говорит «не работает».
+    val liveOk = (status as? BypassStatus.Running)?.let { r ->
+        !r.whitelisted && r.check?.ok != false && r.appOk != false && (r.check?.ok == true || r.appOk == true)
+    } == true
     val shown = when (filter) {
         StrategyFilter.All -> strategies
         // Порядок — как в общем списке, а не по скорости: строки не прыгают, пока идёт подбор.
@@ -320,7 +325,8 @@ fun BypassSheet(
         }
         items(shown.size, key = { "s_" + shown[it].id }) { i ->
             val strategy = shown[i]
-            StrategyRow(strategy, scores[strategy.id], active = strategy.id == current) {
+            val active = strategy.id == current
+            StrategyRow(strategy, scores[strategy.id], active = active, liveOk = active && liveOk) {
                 if (strategy.id != current) onChoose(strategy.id)
             }
         }
@@ -368,9 +374,10 @@ private fun BypassStatusLine(status: BypassStatus, last: com.tube.byedpi.Strateg
 
 /** Строка стратегии: название и итог в этой сети (скорость, «не работает», «—» — не проверена). */
 @Composable
-private fun StrategyRow(strategy: com.tube.byedpi.Strategy, score: com.tube.byedpi.StrategyScore?, active: Boolean, onClick: () -> Unit) {
+private fun StrategyRow(strategy: com.tube.byedpi.Strategy, score: com.tube.byedpi.StrategyScore?, active: Boolean, liveOk: Boolean, onClick: () -> Unit) {
     val colors = TubeTheme.colors
     val (verdict, verdictColor) = when {
+        liveOk && score?.works != true -> tr("работает", "works") to colors.success
         score == null -> "—" to colors.textTertiary
         score.works -> "${score.avgMillis} " + tr("мс", "ms") to colors.success
         score.partial -> tr("через раз", "unstable") to colors.warning

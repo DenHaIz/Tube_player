@@ -146,12 +146,17 @@ fun LoginScreen(proxyPort: Int?, onDone: (Account) -> Unit, onClose: () -> Unit,
                                     loading = true
                                 }
 
+                                /** Вход уже принят: две страницы youtube.com подряд не должны завершить его дважды (двойное «назад»). */
+                                private var finished = false
+
                                 override fun onPageFinished(view: WebView, url: String?) {
                                     loading = false
+                                    if (finished) return
                                     val host = url?.let { android.net.Uri.parse(it).host }.orEmpty()
                                     if (host != "youtube.com" && !host.endsWith(".youtube.com")) return
                                     val cookies = CookieManager.getInstance().getCookie("https://www.youtube.com").orEmpty()
                                     if (Account(cookies).sapisid == null) return
+                                    finished = true
                                     CookieManager.getInstance().flush()
                                     view.evaluateJavascript("(function(){try{return JSON.stringify([ytcfg.get('VISITOR_DATA'),ytcfg.get('DATASYNC_ID')])}catch(e){return null}})()") { result ->
                                         val parts = runCatching { org.json.JSONArray(org.json.JSONTokener(result).nextValue() as String) }.getOrNull()
@@ -182,7 +187,11 @@ fun LoginScreen(proxyPort: Int?, onDone: (Account) -> Unit, onClose: () -> Unit,
     }
 }
 
-private val GoogleHost = Regex("""(^|\.)(google\.[a-z]{2,3}(\.[a-z]{2})?|youtube\.com|gstatic\.com|googleusercontent\.com)$""")
+/**
+ * google.com и региональные google.ru / google.co.uk / google.com.ua (не google.xyz и подобные — их Google может не владеть),
+ * YouTube и gstatic. Не googleusercontent.com: там пользовательские страницы — фишинг в окне без адресной строки.
+ */
+private val GoogleHost = Regex("""(^|\.)(google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})|youtube\.com|gstatic\.com)$""")
 
 /** Страница, которую можно открыть в окне входа: https на доменах Google (включая региональные) и YouTube. */
 internal fun loginHostAllowed(url: android.net.Uri): Boolean =

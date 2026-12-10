@@ -77,6 +77,8 @@ class PlayerController(
     private val qualityCap: () -> Int,
     /** Сбой сети при загрузке видео или долгое «застревание» — сторож обхода проверит стратегию сразу. */
     private val onNetworkTrouble: () -> Unit = {},
+    /** Видео смотрят всерьёз (полминуты или половину) — отметить в истории аккаунта: id и просмотренные секунды. */
+    private val onWatched: (String, Long) -> Unit = { _, _ -> },
 ) {
     val player: ExoPlayer = ExoPlayer.Builder(context)
         // Аппаратный декодер не запустился (слабые приставки, занятый декодер) — следующий подходящий, а не ошибка.
@@ -121,6 +123,8 @@ class PlayerController(
     private val ignoredSegments = mutableSetOf<String>()
     private var retried = false
     private var stallJob: Job? = null
+    /** Видео, уже отмеченное в истории аккаунта ([onWatched]). */
+    private var reportedId: String? = null
 
     /** Плавающее окно; создаётся при первом показе. */
     var popup: PopupPlayer? = null
@@ -167,6 +171,7 @@ class PlayerController(
         loadJob?.cancel()
         ignoredSegments.clear()
         retried = false
+        reportedId = null
         player.stop()
         player.clearMediaItems()
         _state.value = PlaybackState(item = item ?: id?.let { VideoItem(url, "") }, loading = true, speed = initialSpeed(), popup = _state.value.popup)
@@ -241,6 +246,14 @@ class PlayerController(
                     }
                     val button = SponsorBlock.forButton(state.segments, position, actions)
                     if (button != state.skipButton) _state.update { it.copy(skipButton = button) }
+                }
+                state.details?.item?.id?.takeIf { it != reportedId }?.let { id ->
+                    val position = player.currentPosition
+                    val half = player.duration.takeIf { it > 0 }?.div(2) ?: Long.MAX_VALUE
+                    if (position >= minOf(WATCHED_MS, half)) {
+                        reportedId = id
+                        onWatched(id, position / 1000)
+                    }
                 }
                 if (++ticks % 120 == 0) savePosition()
             }
@@ -362,6 +375,8 @@ class PlayerController(
     }
 
     private companion object {
+        /** Столько посмотреть (или половину ролика), чтобы просмотр ушёл в историю аккаунта. */
+        const val WATCHED_MS = 30_000L
         /** Ошибки связи: после смены сети или стратегии их стоит повторить (а «видео недоступно» — нет). */
         val NetworkErrors = setOf(
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,

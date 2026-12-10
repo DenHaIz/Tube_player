@@ -212,13 +212,13 @@ fun CommentsPanel(model: CommentsModel, onClose: () -> Unit, modifier: Modifier 
                 else -> {
                     model.items.forEachIndexed { index, comment ->
                         item(key = comment.id) {
-                            Column(Modifier.animateItem(fadeInSpec = Anim.fade(), placementSpec = Anim.move(), fadeOutSpec = Anim.out())) {
+                            Column(Modifier.animateItem(fadeInSpec = itemFadeIn(), placementSpec = Anim.move(), fadeOutSpec = itemFadeOut())) {
                                 CommentRow(comment, reply = false, onReplies = { model.toggleReplies(comment) }, repliesShown = model.replies.containsKey(comment.id), repliesLoading = model.repliesLoading[comment.id] == true, divider = index > 0)
                             }
                         }
                         model.replies[comment.id]?.forEach { reply ->
                             item(key = comment.id + "/" + reply.id) {
-                                Box(Modifier.animateItem(fadeInSpec = Anim.fade(), placementSpec = Anim.move(), fadeOutSpec = Anim.out())) {
+                                Box(Modifier.animateItem(fadeInSpec = itemFadeIn(), placementSpec = Anim.move(), fadeOutSpec = itemFadeOut())) {
                                     CommentRow(reply, reply = true, onReplies = {}, repliesShown = false, repliesLoading = false)
                                 }
                             }

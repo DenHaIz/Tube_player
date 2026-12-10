@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLinkStyles
@@ -117,13 +118,15 @@ fun VideoScreen(
     // Панель комментариев выезжает под плеером; «назад» сначала закрывает её.
     var commentsOpen by remember { mutableStateOf(startWithComments) }
     androidx.activity.compose.BackHandler(enabled = commentsOpen) { commentsOpen = false }
-    val withComments = VideoActions(
-        onMinimize = actions.onMinimize, onFullscreen = actions.onFullscreen, onQuality = actions.onQuality, onPopup = actions.onPopup,
-        onPip = actions.onPip, onBackground = actions.onBackground, onShare = actions.onShare, onSkip = actions.onSkip,
-        onUndoSkip = actions.onUndoSkip, onRetry = actions.onRetry, onOpen = actions.onOpen, onChannel = actions.onChannel,
-        onSubscribe = actions.onSubscribe, onSeekTo = actions.onSeekTo, onLike = actions.onLike, onDislike = actions.onDislike,
-        onComments = { commentsOpen = true }, onPlayerBounds = actions.onPlayerBounds,
-    )
+    val withComments = remember(actions) {
+        VideoActions(
+            onMinimize = actions.onMinimize, onFullscreen = actions.onFullscreen, onQuality = actions.onQuality, onPopup = actions.onPopup,
+            onPip = actions.onPip, onBackground = actions.onBackground, onShare = actions.onShare, onSkip = actions.onSkip,
+            onUndoSkip = actions.onUndoSkip, onRetry = actions.onRetry, onOpen = actions.onOpen, onChannel = actions.onChannel,
+            onSubscribe = actions.onSubscribe, onSeekTo = actions.onSeekTo, onLike = actions.onLike, onDislike = actions.onDislike,
+            onComments = { commentsOpen = true }, onPlayerBounds = actions.onPlayerBounds,
+        )
+    }
     var offset by remember { mutableFloatStateOf(0f) }
     var settling by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -138,8 +141,10 @@ fun VideoScreen(
     // давал свой экземпляр — плеер пересоздавался, и при входе/выходе из полноэкранного режима мелькала обложка).
     val movable = rememberMovablePlayer()
     val tv = LocalTv.current
+    val lowEnd = LocalLowEnd.current
     // Во весь экран фон плавно темнеет — плеер растёт на чёрном, без светлых краёв по пути.
-    val pageBackground by androidx.compose.animation.animateColorAsState(if (fullscreen) Color.Black else TubeTheme.colors.background, androidx.compose.animation.core.tween(PlayerMoveMs, easing = PlayerMoveEasing), label = "pageBg")
+    // Цвет читается только при рисовании (drawBehind): 0,45 с перехода не перестраивают страницу и плеер каждый кадр.
+    val pageBackground = androidx.compose.animation.animateColorAsState(if (fullscreen) Color.Black else TubeTheme.colors.background, androidx.compose.animation.core.tween(PlayerMoveMs, easing = PlayerMoveEasing), label = "pageBg")
     BoxWithConstraints(
         modifier
             .fillMaxSize()
@@ -150,10 +155,11 @@ fun VideoScreen(
                 val scale = 1f - 0.12f * f
                 scaleX = scale
                 scaleY = scale
-                alpha = 1f - 0.6f * f
+                // Слабое устройство: без прозрачности — она рисует всю страницу во внеэкранный буфер каждый кадр.
+                if (!lowEnd) alpha = 1f - 0.6f * f
                 transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
             }
-            .background(pageBackground),
+            .drawBehind { drawRect(pageBackground.value) },
     ) {
         val landscape = maxWidth > maxHeight
         // Планшет боком: плеер и похожие рядом. Телефон боком (низкий экран) — плеер на весь экран.
@@ -297,7 +303,8 @@ private val PlayerBounds = androidx.compose.animation.BoundsTransform { _, _ ->
 private fun rememberMovablePlayer(): @Composable (Modifier, PlayerSlot, androidx.compose.ui.layout.LookaheadScope) -> Unit =
     remember {
         androidx.compose.runtime.movableContentOf { m: Modifier, s: PlayerSlot, scope: androidx.compose.ui.layout.LookaheadScope ->
-            val corner by androidx.compose.animation.core.animateDpAsState(s.corner, androidx.compose.animation.core.tween(PlayerMoveMs, easing = PlayerMoveEasing), label = "playerCorner")
+            // Скругление — в слое рисования, без перестройки плеера на каждом кадре перехода.
+            val corner = androidx.compose.animation.core.animateDpAsState(s.corner, androidx.compose.animation.core.tween(PlayerMoveMs, easing = PlayerMoveEasing), label = "playerCorner")
             PlayerView(
                 s.player, s.state, s.settings, fullscreen = s.fullscreen,
                 onFullscreen = s.actions.onFullscreen, onMinimize = s.actions.onMinimize, onQuality = s.actions.onQuality,
@@ -305,7 +312,10 @@ private fun rememberMovablePlayer(): @Composable (Modifier, PlayerSlot, androidx
                 onRetry = s.actions.onRetry,
                 modifier = (if (s.animate) Modifier.animateBounds(scope, boundsTransform = PlayerBounds) else Modifier)
                     .then(m)
-                    .clip(RoundedCornerShape(corner))
+                    .graphicsLayer {
+                        shape = RoundedCornerShape(corner.value)
+                        clip = true
+                    }
                     .onGloballyPositioned { c ->
                         val r = c.boundsInWindow()
                         if (r.width > 0 && r.height > 0) s.actions.onPlayerBounds(android.graphics.Rect(r.left.toInt(), r.top.toInt(), r.right.toInt(), r.bottom.toInt()))
@@ -540,7 +550,7 @@ private fun LazyListScope.related(state: PlaybackState, hideShorts: Boolean, act
         items(rows.size, key = { "rr" + rows[it].first().url }) { i ->
             Row(
                 Modifier
-                    .animateItem(fadeInSpec = Anim.fade(), placementSpec = Anim.move(), fadeOutSpec = Anim.out())
+                    .animateItem(fadeInSpec = itemFadeIn(), placementSpec = Anim.move(), fadeOutSpec = itemFadeOut())
                     .fillMaxWidth()
                     .padding(start = 12.dp, end = 12.dp, top = if (i == 0) 8.dp else 0.dp, bottom = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -555,7 +565,7 @@ private fun LazyListScope.related(state: PlaybackState, hideShorts: Boolean, act
     if (compact) {
         items(related.size, key = { "r" + related[it].url }) { i ->
             val item = related[i]
-            Box(Modifier.animateItem(fadeInSpec = Anim.fade(), placementSpec = Anim.move(), fadeOutSpec = Anim.out()).padding(bottom = 12.dp)) {
+            Box(Modifier.animateItem(fadeInSpec = itemFadeIn(), placementSpec = Anim.move(), fadeOutSpec = itemFadeOut()).padding(bottom = 12.dp)) {
                 if (item is VideoItem) CompactVideoRow(item) { actions.onOpen(item) } else FeedItemCard(item, actions.onOpen)
             }
         }
@@ -576,7 +586,7 @@ private fun LazyListScope.related(state: PlaybackState, hideShorts: Boolean, act
 private fun CompactVideoRow(video: VideoItem, onClick: () -> Unit) {
     val lang = LocalLanguage.current
     Row(Modifier.fillMaxWidth().bouncyClickable(pressedScale = 0.98f, onClick = onClick)) {
-        Thumbnail(video, Modifier.width(168.dp))
+        Thumbnail(video, Modifier.width(168.dp), small = true)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(video.title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = TubeTheme.colors.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)

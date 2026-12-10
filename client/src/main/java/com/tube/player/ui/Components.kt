@@ -115,10 +115,10 @@ fun NetImage(urls: List<String>, modifier: Modifier = Modifier, contentScale: Co
 
 /** Превью 16:9 с длительностью или пометкой «Эфир» и полосой просмотренного. */
 @Composable
-fun Thumbnail(video: VideoItem, modifier: Modifier = Modifier, progress: Float = 0f) {
+fun Thumbnail(video: VideoItem, modifier: Modifier = Modifier, progress: Float = 0f, small: Boolean = false) {
     val colors = TubeTheme.colors
     Box(modifier.aspectRatio(16f / 9f).clip(LocalThumbShape.current)) {
-        NetImage(androidx.compose.runtime.remember(video.url, video.thumbnail) { thumbnailCandidates(video) }, Modifier.fillMaxSize())
+        NetImage(androidx.compose.runtime.remember(video.url, video.thumbnail, small) { thumbnailCandidates(video, small) }, Modifier.fillMaxSize())
         val badge = when {
             video.live -> tr("Эфир", "Live")
             video.short -> "Shorts"
@@ -279,7 +279,12 @@ fun FeedGrid(
             info.totalItemsCount > 0 && last >= info.totalItemsCount - 6
         }
     }
-    LaunchedEffect(nearEnd, state.items.size) { if (nearEnd) onMore() }
+    LaunchedEffect(nearEnd, state.items.size, state.moreFailures) {
+        if (!nearEnd) return@LaunchedEffect
+        // Подгрузка сорвалась, а лента у конца — повторить через 2, 4, 8… (до 30) секунд.
+        if (state.moreFailures > 0) kotlinx.coroutines.delay(minOf(30_000L, 1_000L shl minOf(state.moreFailures, 5)))
+        onMore()
+    }
     // Только новые нажатия: лента, созданная заново (смена вкладки), не обновляется из-за старых.
     var handledReselect by remember { mutableIntStateOf(reselect) }
     LaunchedEffect(reselect) {
@@ -332,7 +337,7 @@ fun FeedGrid(
                         items.isEmpty() && empty != null -> item(span = { GridItemSpan(maxLineSpan) }) { Message(empty, null, null, null) }
                         else -> {
                             items(items.size, key = { items[it].url }, contentType = { items[it]::class }) { i ->
-                                Box(Modifier.animateItem(fadeInSpec = Anim.fade(), placementSpec = Anim.move(), fadeOutSpec = Anim.out())) {
+                                Box(Modifier.animateItem(fadeInSpec = itemFadeIn(), placementSpec = Anim.move(), fadeOutSpec = itemFadeOut())) {
                                     FeedItemCard(items[i], onOpen)
                                 }
                             }

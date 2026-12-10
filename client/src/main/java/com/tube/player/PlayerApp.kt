@@ -25,7 +25,12 @@ class PlayerApp : Application(), SingletonImageLoader.Factory {
             override fun onActivitySaveInstanceState(activity: android.app.Activity, state: android.os.Bundle) = Unit
             override fun onActivityDestroyed(activity: android.app.Activity) = Unit
         })
-        if (android.os.Build.FINGERPRINT != "robolectric") container.start()
+        if (android.os.Build.FINGERPRINT != "robolectric") {
+            // История, подписки (JSON) и аккаунт (расшифровка через Keystore) читаются заранее в фоне — не на главном
+            // потоке при первом кадре.
+            kotlin.concurrent.thread(name = "warmup", isDaemon = true) { runCatching { container.library; container.accounts } }
+            container.start()
+        }
     }
 
     /** Превью и аватары тоже через byedpi: i.ytimg.com и yt3.ggpht.com могут быть недоступны напрямую. */
@@ -34,7 +39,7 @@ class PlayerApp : Application(), SingletonImageLoader.Factory {
         // Мало памяти (ТВ-приставки, бюджетные телефоны) — кэш превью вдвое меньше.
         .memoryCache { MemoryCache.Builder().maxSizePercent(context, if (com.tube.player.player.lowMemory(this)) 0.1 else 0.2).build() }
         .diskCache { DiskCache.Builder().directory(cacheDir.resolve("images")).maxSizeBytes(150L * 1024 * 1024).build() }
-        .crossfade(true)
+        .crossfade(!com.tube.player.ui.lowEnd(this))  // слабое устройство: без перетекания (картинка рисуется дважды)
         .build()
 
 }

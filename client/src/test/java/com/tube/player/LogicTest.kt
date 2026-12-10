@@ -227,6 +227,39 @@ class LogicTest {
         assertEquals(245L, items[0].duration)
     }
 
+    /** Новая карточка (lockupViewModel, как в похожих и рекомендациях) — с аватаром канала, а не пустым кругом. */
+    @Test
+    fun innerTubeLockupKeepsChannelAvatar() {
+        val json = """{"contents":[{"lockupViewModel":{"contentId":"DDDDDDDDDDD","contentType":"LOCKUP_CONTENT_TYPE_VIDEO",
+            "contentImage":{"thumbnailViewModel":{"image":{"sources":[{"url":"https://i.ytimg.com/vi/DDDDDDDDDDD/hqdefault.jpg","width":336,"height":188}]},
+              "overlays":[{"thumbnailBottomOverlayViewModel":{"badges":[{"thumbnailBadgeViewModel":{"text":"4:30"}}]}}]}},
+            "metadata":{"lockupMetadataViewModel":{"title":{"content":"Lockup video"},
+              "image":{"decoratedAvatarViewModel":{"avatar":{"avatarViewModel":{"image":{"sources":[
+                {"url":"https://yt3.ggpht.com/abc=s88-c-k-c0x00ffffff-no-rj","width":68,"height":68}]}}},
+                "rendererContext":{"commandContext":{"onTap":{"innertubeCommand":{"browseEndpoint":{"browseId":"UC123"}}}}}}},
+              "metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{"text":{"content":"Channel"}}]},
+                {"metadataParts":[{"text":{"content":"834M views"}},{"text":{"content":"11 years ago"}}]}]}}}}}}]}"""
+        val item = InnerTube.items(JsonParser.`object`().from(json)).filterIsInstance<VideoItem>().single()
+        assertEquals("DDDDDDDDDDD", item.id)
+        assertTrue(item.channelAvatar.toString(), item.channelAvatar.orEmpty().startsWith("https://yt3.ggpht.com/abc=s176"))
+        assertFalse(item.short)
+    }
+
+    /** Ссылка статистики для истории аккаунта: из страницы видео, только https на youtube.com (туда уходят cookie). */
+    @Test
+    fun accountHistoryTrackingUrl() {
+        val html = """..."videostatsPlaybackUrl":{"baseUrl":"https://s.youtube.com/api/stats/playback?cl=1&docid=DDDDDDDDDDD&el=detailpage"},..."""
+        val url = InnerTube.trackingUrl(html, "videostatsPlaybackUrl")
+        assertEquals("s.youtube.com", url?.host)
+        assertEquals("DDDDDDDDDDD", url?.queryParameter("docid"))
+        assertNull(InnerTube.trackingUrl(html.replace("s.youtube.com", "evil.example.com"), "videostatsPlaybackUrl"))
+        assertNull(InnerTube.trackingUrl(html.replace("https://", "http://"), "videostatsPlaybackUrl"))
+        assertNull(InnerTube.trackingUrl(html.replace("s.youtube.com", "youtube.com.evil.com"), "videostatsPlaybackUrl"))
+        assertNull(InnerTube.trackingUrl(html, "videostatsWatchtimeUrl"))
+        val cpn = InnerTube.cpn()
+        assertTrue(cpn, cpn.matches(Regex("[A-Za-z0-9_-]{16}")))
+    }
+
     @Test
     fun formatIsShortAndLocalized() {
         assertEquals("4:05", Format.duration(245))

@@ -2,6 +2,7 @@
 
 package com.tube.player.ui
 
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -111,6 +112,10 @@ fun rememberProgress(player: Player?): PlayerProgress {
                 progress.playing = p.isPlaying
                 progress.buffering = p.playbackState == Player.STATE_BUFFERING
                 progress.ended = p.playbackState == Player.STATE_ENDED
+                // Перемотка на паузе — позиция сразу, не ждать следующего опроса.
+                progress.position = p.currentPosition
+                progress.duration = p.duration.coerceAtLeast(0)
+                progress.buffered = p.bufferedPosition
                 val v = p.videoSize
                 if (v.width > 0 && v.height > 0) progress.aspect = v.width * v.pixelWidthHeightRatio / v.height
             }
@@ -119,12 +124,16 @@ fun rememberProgress(player: Player?): PlayerProgress {
         listener.onEvents(player, Player.Events(androidx.media3.common.FlagSet.Builder().build()))
         onDispose { player.removeListener(listener) }
     }
-    LaunchedEffect(player) {
-        while (true) {
-            progress.position = player.currentPosition
-            progress.duration = player.duration.coerceAtLeast(0)
-            progress.buffered = player.bufferedPosition
-            delay(250)
+    // Опрос позиции — только пока окно видно (в фоне главный поток не будится) и реже на паузе.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(player, lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                progress.position = player.currentPosition
+                progress.duration = player.duration.coerceAtLeast(0)
+                progress.buffered = player.bufferedPosition
+                delay(if (progress.playing || progress.buffering) 250 else 1_000)
+            }
         }
     }
     return progress

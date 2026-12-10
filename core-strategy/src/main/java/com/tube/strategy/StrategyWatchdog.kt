@@ -168,9 +168,14 @@ class StrategyWatchdog(
             if (ok) {
                 autoPick.clearWhitelist()
                 quietUntil = 0
+                val current = settings.resolveStrategy(currentId)
                 results.update(key) {
+                    // Старая оценка «не работает» (подбор в плохую минуту, разовый провал) — заменить свежей проверкой:
+                    // иначе стратегия, которая сейчас работает, в списке оставалась «не работает».
+                    val stale = it.scores[currentId]?.works == false
+                    val scores = if (stale && current != null) it.scores + (currentId to StrategyScore(current, checks)) else it.scores
                     // Рабочая стратегия запоминается для сети, если там ещё ничего не выбрано.
-                    it.copy(chosen = it.chosen ?: currentId, lastGood = it.lastGood + (currentId to lastCheckAt))
+                    it.copy(chosen = it.chosen ?: currentId, lastGood = it.lastGood + (currentId to lastCheckAt), scores = scores)
                 }
                 refreshSpare(this, key)
                 continue

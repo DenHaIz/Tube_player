@@ -89,6 +89,9 @@ class AccountStore(context: Context, private val cipher: KeystoreCipher = Keysto
     private val _account = MutableStateFlow(load())
     val account: StateFlow<Account?> = _account.asStateFlow()
 
+    /** Шифрование (Keystore) и запись — не на главном потоке, по очереди: вход не подтормаживает, порядок сохраняется. */
+    private val io = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "account-store") }
+
     fun save(account: Account) {
         _account.value = account
         val json = JSONObject().apply {
@@ -99,20 +102,24 @@ class AccountStore(context: Context, private val cipher: KeystoreCipher = Keysto
             account.handle?.let { put("handle", it) }
             account.avatar?.let { put("avatar", it) }
         }
-        var out: java.io.FileOutputStream? = null
-        try {
-            out = file.startWrite()
-            out.write(cipher.encrypt(json.toString().toByteArray()))
-            file.finishWrite(out)
-        } catch (_: Exception) {
-            out?.let { file.failWrite(it) }
+        io.execute {
+            var out: java.io.FileOutputStream? = null
+            try {
+                out = file.startWrite()
+                out.write(cipher.encrypt(json.toString().toByteArray()))
+                file.finishWrite(out)
+            } catch (_: Exception) {
+                out?.let { file.failWrite(it) }
+            }
         }
     }
 
     fun clear() {
         _account.value = null
-        file.delete()
-        cipher.deleteKey()
+        io.execute {
+            file.delete()
+            cipher.deleteKey()
+        }
     }
 
     private fun load(): Account? = runCatching {

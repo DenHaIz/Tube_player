@@ -13,6 +13,7 @@ import com.tube.player.youtube.toFeedItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.NewPipe
@@ -90,6 +91,49 @@ class InnerTube(private val client: () -> OkHttpClient, private val account: () 
     suspend fun subscribe(channelId: String) = post("subscription/subscribe", JsonObject.builder().array("channelIds").value(channelId).end().done())
     suspend fun unsubscribe(channelId: String) = post("subscription/unsubscribe", JsonObject.builder().array("channelIds").value(channelId).end().done())
 
+    /**
+     * Отметить просмотр в истории аккаунта — как сайт (и `yt-dlp --mark-watched`): со страницы видео (с cookie
+     * аккаунта) берутся ссылки статистики `videostatsPlaybackUrl`/`videostatsWatchtimeUrl` и запрашиваются с номером
+     * сеанса `cpn` и просмотренными секундами. Без этого YouTube не знает, что смотрели в приложении, и его
+     * рекомендации неделями стоят на месте. Ссылки — только на youtube.com (иначе cookie не отправляем).
+     */
+    suspend fun markWatched(videoId: String, seconds: Long): Boolean = withContext(Dispatchers.IO) {
+        val acc = account() ?: return@withContext false
+        if (!videoId.matches(VideoId)) return@withContext false
+        val http = client().newBuilder().followRedirects(false).followSslRedirects(false).build()
+        val page = Request.Builder()
+            .url("https://www.youtube.com/watch?v=$videoId")
+            .header("User-Agent", Http.USER_AGENT)
+            .header("Cookie", acc.cookies)
+            .build()
+        val html = http.newCall(page).execute().use { response ->
+            if (!response.isSuccessful) return@withContext false
+            response.body.limitedString(8L shl 20)
+        }
+        val playback = trackingUrl(html, "videostatsPlaybackUrl") ?: return@withContext false
+        val watchtime = trackingUrl(html, "videostatsWatchtimeUrl")
+        val cpn = cpn()
+        val at = seconds.coerceAtLeast(1).toString()
+        fun ping(url: okhttp3.HttpUrl, watch: Boolean): Boolean {
+            val target = url.newBuilder()
+                .setQueryParameter("ver", "2")
+                .setQueryParameter("cpn", cpn)
+                .setQueryParameter("cmt", at)
+                .apply { if (watch) setQueryParameter("st", "0").setQueryParameter("et", at) }
+                .build()
+            val request = Request.Builder().url(target)
+                .header("User-Agent", Http.USER_AGENT)
+                .header("Cookie", acc.cookies)
+                .header("Referer", "https://www.youtube.com/watch?v=$videoId")
+                .tag(AdBlock.Exempt::class.java, AdBlock.Exempt)
+                .build()
+            return http.newCall(request).execute().use { it.isSuccessful }
+        }
+        val ok = ping(playback, watch = false)
+        watchtime?.let { runCatching { ping(it, watch = true) } }
+        ok
+    }
+
     private suspend fun browse(browseId: String) = post("browse", JsonObject.builder().value("browseId", browseId).done())
 
     private suspend fun post(endpoint: String, extra: JsonObject): JsonObject = withContext(Dispatchers.IO) {
@@ -122,6 +166,25 @@ class InnerTube(private val client: () -> OkHttpClient, private val account: () 
 
     companion object {
         private val VideoRenderers = setOf("videoRenderer", "gridVideoRenderer", "compactVideoRenderer")
+        private val VideoId = Regex("""[A-Za-z0-9_-]{11}""")
+        private const val CpnAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+
+        /** Номер сеанса воспроизведения (как у плеера сайта): 16 символов base64url. */
+        fun cpn(random: java.util.Random = java.security.SecureRandom()): String =
+            String(CharArray(16) { CpnAlphabet[random.nextInt(64)] })
+
+        /**
+         * Ссылка статистики из страницы видео (`"videostatsPlaybackUrl":{"baseUrl":"…"}`), только https на youtube.com —
+         * на неё уйдут cookie аккаунта.
+         */
+        fun trackingUrl(html: String, name: String): okhttp3.HttpUrl? {
+            val raw = Regex(""""$name":\{"baseUrl":"([^"]+)"""").find(html)?.groupValues?.get(1) ?: return null
+            val url = raw.replace("\\u0026", "&").replace("\\/", "/")
+            val parsed = url.toHttpUrlOrNull() ?: return null
+            if (!parsed.isHttps) return null
+            val host = parsed.host.lowercase()
+            return parsed.takeIf { host == "youtube.com" || host.endsWith(".youtube.com") }
+        }
 
         /**
          * Видео из ответа browse/next: обычные и новые (lockupViewModel), без рекламы и промо.
@@ -166,9 +229,17 @@ class InnerTube(private val client: () -> OkHttpClient, private val account: () 
             return collector.items.mapNotNull { it.toFeedItem() }.distinctBy { it.url }
         }
 
-        /** Карточка с просмотрами, посчитанными по тексту; остальное — как у NewPipe. */
+        /**
+         * Карточка с просмотрами, посчитанными по тексту; остальное — как у NewPipe. Методы интерфейса с реализацией
+         * по умолчанию (`default` в Java) Kotlin в `by` не передаёт — без явных переопределений карточка теряла аватар
+         * канала (чёрный круг) и признак Shorts.
+         */
         private class LockupViews(private val base: StreamInfoItemExtractor, private val views: Long?) : StreamInfoItemExtractor by base {
             override fun getViewCount(): Long = views ?: base.viewCount
+            override fun getUploaderAvatars(): List<org.schabi.newpipe.extractor.Image> = base.uploaderAvatars
+            override fun getShortDescription(): String? = base.shortDescription
+            override fun isShortFormContent(): Boolean = base.isShortFormContent
+            override fun getContentAvailability(): org.schabi.newpipe.extractor.stream.ContentAvailability = base.contentAvailability
         }
 
         /** Текст просмотров новой карточки: «13 тыс. просмотров», «1,2 млн просмотров», «1.2M views», «Нет просмотров». */

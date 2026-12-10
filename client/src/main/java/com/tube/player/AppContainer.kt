@@ -96,6 +96,11 @@ class AppContainer(context: Context) {
                 if (network.current.value?.kind == NetworkKind.Cellular) s.qualityMobile.height else s.qualityWifi.height
             },
             onNetworkTrouble = { bypass.reportTrouble() },
+            onWatched = { id, seconds ->
+                if (accounts.account.value != null) {
+                    mainScope.launch { runCatching { innerTube.markWatched(id, seconds) }.onSuccess { android.util.Log.i("TubeAccount", "history marked: $it") }.onFailure { android.util.Log.w("TubeAccount", "history: ${it.javaClass.simpleName}") } }
+                }
+            },
         )
     }
 

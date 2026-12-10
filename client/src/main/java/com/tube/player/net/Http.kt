@@ -105,7 +105,7 @@ class TroubleListener(private val port: () -> Int?, private val report: () -> Un
 class AdBlockInterceptor(private val enabled: () -> Boolean) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        if (enabled() && AdBlock.isBlocked(request.url.host, request.url.encodedPath)) {
+        if (enabled() && request.tag(AdBlock.Exempt::class.java) == null && AdBlock.isBlocked(request.url.host, request.url.encodedPath)) {
             return Response.Builder()
                 .request(request)
                 .protocol(Protocol.HTTP_1_1)

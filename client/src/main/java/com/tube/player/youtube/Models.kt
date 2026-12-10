@@ -93,10 +93,13 @@ fun watchUrl(id: String) = "https://www.youtube.com/watch?v=$id"
  * Превью видео в HD: YouTube хранит `hq720` (1280×720) почти для всех видео, в WebP оно на треть легче JPEG
  * того же качества. Первым пробуем его, затем — то, что отдал YouTube (у Shorts и старых видео hq720 может не быть).
  */
-fun thumbnailCandidates(video: VideoItem): List<String> {
+fun thumbnailCandidates(video: VideoItem, small: Boolean = false): List<String> {
     val id = videoId(video.url)
     // hq720 (1280×720) — самое чёткое превью YouTube: maxresdefault на деле тоже 1280×720, а у многих видео его нет (404).
-    val hd = if (id != null && !video.live) "https://i.ytimg.com/vi_webp/$id/hq720.webp" else null
+    // Маленькое место (строка похожих ~170dp) — hqdefault (480×360, поля по краям срезает обрезка 16:9): втрое легче
+    // качать через обход и разжимать на слабом процессоре.
+    val name = if (small) "hqdefault" else "hq720"
+    val hd = if (id != null && !video.live) "https://i.ytimg.com/vi_webp/$id/$name.webp" else null
     return listOfNotNull(hd, video.thumbnail).distinct()
 }
 

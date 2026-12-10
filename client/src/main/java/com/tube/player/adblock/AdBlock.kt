@@ -23,6 +23,12 @@ object AdBlock {
         "/error_204", "/csi_204",
     )
 
+    /**
+     * Метка запроса, который блокировщик пропускает: отметка просмотра в истории аккаунта ([com.tube.player.account.InnerTube.markWatched])
+     * идёт на s.youtube.com, остальные запросы туда (статистика) по-прежнему обрываются.
+     */
+    object Exempt
+
     fun isBlocked(host: String, path: String): Boolean {
         val h = host.lowercase()
         if (Hosts.any { h == it || h.endsWith(".$it") }) return true

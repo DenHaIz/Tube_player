@@ -133,7 +133,7 @@ fun SearchScreen(
                 val word = words[i]
                 Row(
                     Modifier
-                        .animateItem(fadeInSpec = Anim.fade(), placementSpec = Anim.move(), fadeOutSpec = Anim.out())
+                        .animateItem(fadeInSpec = itemFadeIn(), placementSpec = Anim.move(), fadeOutSpec = itemFadeOut())
                         .fillMaxWidth()
                         .bouncyClickable(pressedScale = 0.99f) { onSearch(word) }
                         .padding(start = 16.dp, end = 4.dp)

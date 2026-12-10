@@ -233,9 +233,15 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
             }
             Box(Modifier.fillMaxSize().onFocusChanged { baseHasFocus = it.hasFocus }.focusGroup()) {
             Box(Modifier.fillMaxSize().focusRequester(contentFocus).focusRestorer().focusGroup()) {
+                val lowEndMotion = LocalLowEnd.current
                 AnimatedContent(
                     key,
                     transitionSpec = {
+                        // Слабое устройство: короткая смена без сдвига двух экранов сразу (два полноэкранных слоя на кадр).
+                        if (lowEndMotion) {
+                            return@AnimatedContent fadeIn(androidx.compose.animation.core.tween(120)) togetherWith
+                                fadeOut(androidx.compose.animation.core.tween(60))
+                        }
                         // Как в iOS: вкладки — лёгкий сдвиг (≈5% ширины) в сторону выбранной вкладки с затуханием;
                         // экраны поверх (канал, поиск) — сдвиг подлиннее и мягче (push), назад — зеркально.
                         val from = initialState
@@ -360,8 +366,11 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
                 exit = slideOutVertically(androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 450f)) { it } + fadeOut(Anim.out()),
             ) {
                 val subscribed = subscriptions.any { s -> state.item?.channelUrl?.let { com.tube.player.data.Library.sameChannel(s.channel.url, it) } == true }
-                VideoScreen(
-                    playback.player, state, settings, subscribed, fullscreen,
+                // Один набор действий на всё время страницы (состояние берут текущее): новый объект при каждой
+                // перерисовке оболочки (прогресс загрузки обновления, сохранение истории, статус обхода) заставлял
+                // заново строить всю страницу видео вместе с плеером.
+                val current by androidx.compose.runtime.rememberUpdatedState(state)
+                val videoActions = remember(vm, playback, actions) {
                     VideoActions(
                         onMinimize = { vm.playerExpanded = false },
                         onFullscreen = actions.setFullscreen,
@@ -369,18 +378,22 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
                         onPopup = actions.popup,
                         onPip = actions.enterPip,
                         onBackground = actions.background,
-                        onShare = { state.item?.let { actions.share(it.url) } },
-                        onSkip = { state.skipButton?.let(playback::skip) },
+                        onShare = { current.item?.let { actions.share(it.url) } },
+                        onSkip = { current.skipButton?.let(playback::skip) },
                         onUndoSkip = playback::undoSkip,
                         onRetry = playback::retry,
                         onOpen = vm::open,
                         onChannel = { vm.open(it) },
                         onSubscribe = vm::toggleSubscription,
                         onSeekTo = { playback.player.seekTo(it) },
-                        onLike = { (state.details?.item ?: state.item)?.let(vm::like) },
-                        onDislike = { (state.details?.item ?: state.item)?.let(vm::dislike) },
+                        onLike = { (current.details?.item ?: current.item)?.let(vm::like) },
+                        onDislike = { (current.details?.item ?: current.item)?.let(vm::dislike) },
                         onPlayerBounds = actions.playerBounds,
-                    ),
+                    )
+                }
+                VideoScreen(
+                    playback.player, state, settings, subscribed, fullscreen,
+                    videoActions,
                     hideShorts = hideShorts,
                     modifier = Modifier
                         .focusRequester(videoFocus)

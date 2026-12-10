@@ -19,6 +19,8 @@ data class FeedState(
     val loadingMore: Boolean = false,
     val error: String? = null,
     val end: Boolean = false,
+    /** Неудачных подгрузок подряд: лента у конца повторяет попытку с паузой, а не замирает. */
+    val moreFailures: Int = 0,
 )
 
 @Stable
@@ -80,12 +82,12 @@ class Feed(
                     if (added || end) break
                 }
                 next = current
-                state = state.copy(items = items, loadingMore = false, end = end || current == null)
+                state = state.copy(items = items, loadingMore = false, end = end || current == null, moreFailures = 0)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Разовый сбой не обрывает ленту навсегда: следующая прокрутка к концу попробует снова.
-                state = state.copy(loadingMore = false)
+                // Разовый сбой не обрывает ленту навсегда: у конца списка — повтор с растущей паузой.
+                state = state.copy(loadingMore = false, moreFailures = state.moreFailures + 1)
             }
         }
     }

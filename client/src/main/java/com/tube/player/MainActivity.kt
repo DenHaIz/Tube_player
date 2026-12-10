@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
     private var pip by mutableStateOf(false)
     /** Телевизор: управление пультом, без автоматической «картинки в картинке». */
     private val tv by lazy { isTv() }
+    private val lowEnd by lazy { com.tube.player.ui.lowEnd(this) }
     private var fullscreen by mutableStateOf(false)
 
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -138,7 +139,7 @@ class MainActivity : ComponentActivity() {
                     window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(if (expanded) android.graphics.Color.BLACK else getColor(R.color.window_background)))
                 }
             }
-            CompositionLocalProvider(LocalLanguage provides s.language, LocalTv provides tv) {
+            CompositionLocalProvider(LocalLanguage provides s.language, LocalTv provides tv, com.tube.player.ui.LocalLowEnd provides lowEnd) {
                 TubeTheme(darkTheme = dark, dynamic = s.dynamicColors, amoled = s.amoled, palette = TubePalette.Violet) {
                     PlayerShell(vm, actions, pip = pip, fullscreen = fullscreen)
                 }

@@ -156,9 +156,19 @@ class BypassController(
         }
     }
 
+    /** Когда запросы последний раз ускорили повтор запуска. */
+    @Volatile private var lastRetryNowAt = 0L
+
+    /**
+     * Запросы идут, а запуск не удался — повторить раньше паузы, но не чаще раза в [RETRY_NOW_MS]: иначе каждое
+     * превью и страница ленты запускали byedpi заново, а три быстрых провала меняли стратегию из-за шума запросов.
+     */
     private fun retryNow() {
         val job = retryJob ?: return
         if (!job.isActive) return
+        val now = System.currentTimeMillis()
+        if (now - lastRetryNowAt < RETRY_NOW_MS) return
+        lastRetryNowAt = now
         job.cancel()
         scope.launch { (lastAttempt ?: strategyForNetwork()).let { retry(it) } }
     }
@@ -223,6 +233,9 @@ class BypassController(
             return@withLock
         }
         failedStarts = 0
+        // Новый процесс поднят — его смерть снова обрабатывается, даже если порт совпал с прежним умершим
+        // (иначе второй процесс на том же номере порта умирал молча, и трафик YouTube шёл напрямую).
+        synchronized(restarts) { deadPort = null }
         _status.value = BypassStatus.Running(strategy, endpoint.port, pinned = isPinned())
         appCheck?.cancel()
         appCheck = scope.launch { checkAppPath(endpoint.port) }
@@ -392,6 +405,7 @@ class BypassController(
 
     private companion object {
         const val LIVENESS_MS = 3_000L
+        const val RETRY_NOW_MS = 15_000L
         /** Не больше стольких автоматических смен из-за сбоя за [SWITCH_WINDOW_MS]; дальше — держать текущую. */
         const val MAX_SWITCHES = 3
         const val SWITCH_WINDOW_MS = 5 * 60_000L

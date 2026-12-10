@@ -114,9 +114,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun forYouFirst(): Paged<FeedItem> {
         val session = ForYouSession().also { forYouSession = it }
         if (account.value != null) {
-            runCatching { container.innerTube.homePage() }.getOrNull()?.takeIf { it.first.isNotEmpty() }?.let { (items, token) ->
-                return Paged(items, token?.let { Page(ACCOUNT_PAGE, it) })
-            }
+            runCatching { accountFirst(session) }.getOrNull()?.let { return it }
         }
         val local = if (historyUrls().isEmpty()) emptyList() else localPage(session)
         // Истории ещё нет — свежие видео подписок (если есть) вперемешку с трендами, а не только чужой тренд.
@@ -128,11 +126,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun forYouMore(page: Page): Paged<FeedItem> {
         if (page.url == ACCOUNT_PAGE) {
             val (items, token) = container.innerTube.homePage(page.id)
-            return Paged(items, token?.let { Page(ACCOUNT_PAGE, it) })
+            return Paged(accountFilter(items), token?.let { Page(ACCOUNT_PAGE, it) })
         }
         val session = forYouSession
         val items = localPage(session)
         return Paged(items, if (hasMoreLocal(session)) Page(LOCAL_PAGE) else null)
+    }
+
+    /**
+     * Рекомендации аккаунта. Начало главной YouTube меняется медленно (особенно если просмотры в приложении не попадают
+     * в историю аккаунта) — одни и те же 5–6 видео неделями. Поэтому берём две страницы, убираем просмотренное,
+     * показанное недавно в начале ленты ([ShownStore]) — в конец, остальное перемешиваем небольшими блоками.
+     */
+    private suspend fun accountFirst(session: ForYouSession): Paged<FeedItem>? {
+        val (first, token) = container.innerTube.homePage()
+        if (first.isEmpty()) return null
+        val second = token?.let { runCatching { container.innerTube.homePage(it) }.getOrNull() }
+        val next = if (second != null) second.second else token
+        val items = ForYouMix.mix(listOf(accountFilter(first + second?.first.orEmpty())), emptySet(), shown.recent(), session.random, block = 6)
+        if (items.isEmpty()) return null
+        shown.remember(items.take(ShownStore.TOP).mapNotNull { (it as? VideoItem)?.id })
+        return Paged(items, next?.let { Page(ACCOUNT_PAGE, it) })
+    }
+
+    /** Без просмотренного в приложении и без Shorts, если они скрыты. */
+    private fun accountFilter(items: List<FeedItem>): List<FeedItem> {
+        val watched = container.library.history.items.value.mapTo(HashSet()) { it.video.id }
+        val hide = hideShorts.value
+        return items.filter { item -> item !is VideoItem || (item.id !in watched && !(hide && item.short)) }
     }
 
     /** Просмотренное для зёрен — без Shorts, если они скрыты (их «похожие» почти целиком тоже Shorts). */

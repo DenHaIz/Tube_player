@@ -4,7 +4,7 @@
 
 ## Tube DPI для Windows
 
-С версии 0.6 релизы https://github.com/DenHaIz/Tube_DPI/releases — это **Tube DPI для Windows** (zapret2 и стратегии Flowseal, автоподбор, прокси для Telegram). Его код — в отдельной папке `..\TubeDPI` и репозитории Tube_DPI. Мобильная версия теперь Tube Player.
+С версии 0.6 релизы https://github.com/DenHaIz/Tube_DPI/releases — это **Tube DPI для Windows** (zapret2 и стратегии Flowseal, автоподбор, прокси для Telegram). Его код — в отдельной папке `..\TubeDPI` и репозитории Tube_DPI. Последняя версия — 1.0.4. Мобильная версия теперь Tube Player.
 
 ## Android
 

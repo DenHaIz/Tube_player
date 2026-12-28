@@ -85,6 +85,26 @@ object Format {
         }
     }
 
+    /**
+     * Ошибка понятными словами: «SOCKS: Host unreachable» и «timeout» ничего не говорят тому, кто смотрит видео.
+     * Незнакомая — как есть.
+     */
+    fun error(raw: String?, lang: AppLanguage): String? {
+        val t = raw?.lowercase() ?: return null
+        fun has(vararg parts: String) = parts.any { it in t }
+        return when {
+            has("socks", "timeout", "timed out", "unable to resolve", "failed to connect", "connection reset", "connection closed", "unexpected end of stream", "network is unreachable", "source error", "ssl", "connection abort", "broken pipe", "software caused") ->
+                lang.pick("Нет связи с YouTube. Проверьте интернет или обход", "Can't reach YouTube. Check your connection or unblocking")
+            has("age-restricted", "age restricted", "confirm your age") -> lang.pick("Видео 18+ — YouTube не отдаёт его без входа", "Age-restricted video")
+            has("not a bot", "reloaded") -> lang.pick("YouTube просит подождать — повторите чуть позже", "YouTube asks to wait — try again later")
+            has("private video", "is private") -> lang.pick("Это закрытое видео", "This video is private")
+            has("in your country", "geographic") -> lang.pick("Видео недоступно в вашей стране", "Not available in your country")
+            has("members-only", "paid content", "requires payment") -> lang.pick("Видео только для спонсоров или платное", "Members-only or paid video")
+            has("video unavailable", "video is unavailable", "not available", "has been removed", "terminated") -> lang.pick("Видео недоступно", "Video unavailable")
+            else -> raw
+        }
+    }
+
     /** «Канал · 1,2 млн просмотров · 3 дня назад» — без пустых частей. */
     fun meta(vararg parts: String?): String = parts.filterNot { it.isNullOrBlank() }.joinToString(" · ")
 }

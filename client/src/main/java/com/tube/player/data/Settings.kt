@@ -55,7 +55,11 @@ data class PlayerSettings(
     val sponsor: Map<SponsorCategory, SegmentAction> = SponsorCategory.entries.associateWith { it.default },
 )
 
-private val Context.dataStore by preferencesDataStore(name = "player_settings")
+/** Битый файл настроек — начать с настроек по умолчанию, а не падать при каждом запуске. */
+private val Context.dataStore by preferencesDataStore(
+    name = "player_settings",
+    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler { androidx.datastore.preferences.core.emptyPreferences() },
+)
 
 class SettingsRepository(private val context: Context) : StrategySettings, UpdatePrefs {
     private val theme = stringPreferencesKey("theme")
@@ -160,7 +164,12 @@ class SettingsRepository(private val context: Context) : StrategySettings, Updat
     }
 
     private suspend fun edit(block: (MutablePreferences) -> Unit) {
-        context.dataStore.edit(block)
+        try {
+            context.dataStore.edit(block)
+        } catch (e: java.io.IOException) {
+            // Нет места на диске: настройка не сохранится, но приложение не должно из-за этого падать.
+            android.util.Log.w("TubeSettings", "not saved: ${e.javaClass.simpleName}")
+        }
     }
 
     private inline fun <reified E : Enum<E>> enumOf(name: String?, default: E): E =

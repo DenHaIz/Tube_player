@@ -243,15 +243,18 @@ class InnerTube(private val client: () -> OkHttpClient, private val account: () 
         }
 
         /** Текст просмотров новой карточки: «13 тыс. просмотров», «1,2 млн просмотров», «1.2M views», «Нет просмотров». */
-        private fun lockupViews(lockup: JsonObject): Long? {
-            var found: Long? = null
-            walk(lockup.getObject("metadata")) { key, value ->
-                if (found == null && key == "text") {
-                    value.getString("content")?.let { text -> if (ViewWords.containsMatchIn(text)) found = parseViews(text) }
+        internal fun lockupViews(lockup: JsonObject): Long? {
+            // Сейчас в карточке «77 млн» со значком, а «77 миллионов просмотров» — в подписи для незрячих; раньше — всё в тексте.
+            val rows = lockup.getObject("metadata").getObject("lockupMetadataViewModel").getObject("metadata")
+                .getObject("contentMetadataViewModel").getArray("metadataRows")
+            for (row in rows.filterIsInstance<JsonObject>()) {
+                for (part in row.getArray("metadataParts").filterIsInstance<JsonObject>()) {
+                    val text = listOf(part.getString("accessibilityLabel"), part.getObject("text").getString("content"))
+                        .firstOrNull { it != null && ViewWords.containsMatchIn(it) } ?: continue
+                    parseViews(text)?.let { return it }
                 }
-                found == null
             }
-            return found
+            return null
         }
 
         private val ViewWords = Regex("""просмотр|view|зрител|смотрят|watching""", RegexOption.IGNORE_CASE)
@@ -264,12 +267,14 @@ class InnerTube(private val client: () -> OkHttpClient, private val account: () 
             val t = text.lowercase().replace('\u00a0', ' ').replace('\u202f', ' ')
             if (Regex("""^\s*(нет|no)\s""").containsMatchIn(t)) return 0
             // Сокращение — отдельным словом (не начало «views»/«более»): за ним не буква.
-            val m = Regex("""(\d[\d\s.,]*)\s*(?:(тыс|млн|млрд|k|m|b)(?![a-zа-яё]))?""").find(t) ?: return null
+            val m = Regex("""(\d[\d\s.,]*)\s*(?:(тыс(?:яч[а-я]*)?|млн|млрд|миллион[а-я]*|миллиард[а-я]*|thousand|million|billion|k|m|b)(?![a-zа-яё]))?""").find(t) ?: return null
             val number = m.groupValues[1].trim()
-            val mult = when (m.groupValues[2]) {
-                "тыс", "k" -> 1_000.0
-                "млн", "m" -> 1_000_000.0
-                "млрд", "b" -> 1_000_000_000.0
+            val word = m.groupValues[2]
+            // YouTube присылает и сокращения («82 млн»), и слова целиком («82 миллиона»).
+            val mult = when {
+                word.startsWith("тыс") || word == "k" || word == "thousand" -> 1_000.0
+                word.startsWith("миллиард") || word == "млрд" || word == "b" || word == "billion" -> 1_000_000_000.0
+                word.startsWith("миллион") || word == "млн" || word == "m" || word == "million" -> 1_000_000.0
                 else -> return number.filter { it.isDigit() }.toLongOrNull()
             }
             val decimal = number.replace(" ", "").replace(',', '.').toDoubleOrNull() ?: return null

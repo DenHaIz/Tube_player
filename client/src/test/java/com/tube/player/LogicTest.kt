@@ -28,6 +28,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.tube.player.youtube.YoutubeLink
+import com.tube.player.youtube.youtubeLink
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -61,6 +63,23 @@ class LogicTest {
         assertEquals("dQw4w9WgXcQ", videoId("https://www.youtube.com/shorts/dQw4w9WgXcQ"))
         assertEquals("dQw4w9WgXcQ", videoId("https://m.youtube.com/live/dQw4w9WgXcQ"))
         assertNull(videoId("https://www.youtube.com/@channel"))
+    }
+
+    /** Ссылки из других приложений: видео важнее плейлиста, не YouTube — null (раньше останавливала видео). */
+    @Test
+    fun linksFromOtherApps() {
+        val id = "jNQXAC9IVRw"
+        assertEquals(YoutubeLink.Video(id), youtubeLink("https://youtu.be/$id?list=PLabc"))
+        assertEquals(YoutubeLink.Video(id), youtubeLink("https://m.youtube.com/watch?v=$id&list=PLabc"))
+        assertEquals(YoutubeLink.Video(id), youtubeLink("http://www.youtube.com/shorts/$id"))
+        assertEquals(YoutubeLink.Playlist("https://www.youtube.com/playlist?list=PL-a_1"), youtubeLink("https://www.youtube.com/playlist?list=PL-a_1"))
+        assertEquals(YoutubeLink.Channel("https://www.youtube.com/@name"), youtubeLink("https://www.youtube.com/@name/videos"))
+        assertEquals(YoutubeLink.Channel("https://www.youtube.com/channel/UC1"), youtubeLink("https://youtube.com/channel/UC1"))
+        assertEquals(YoutubeLink.Search("кот и пёс"), youtubeLink("https://www.youtube.com/results?search_query=%D0%BA%D0%BE%D1%82+%D0%B8+%D0%BF%D1%91%D1%81"))
+        assertEquals(YoutubeLink.Home, youtubeLink("https://www.youtube.com/feed/trending"))
+        assertEquals(null, youtubeLink("https://evil.example/watch?v=$id"))
+        assertEquals(null, youtubeLink("https://youtube.com.evil.example/@name"))
+        assertEquals(null, youtubeLink("просто текст"))
     }
 
     @Test
@@ -325,6 +344,10 @@ class LogicTest {
     fun viewCountsInRussianAndEnglish() {
         val p = InnerTube::parseViews
         assertEquals(13_000L, p("13 тыс. просмотров"))
+        assertEquals(82_000_000L, p("82 миллиона просмотров"))
+        assertEquals(536_000L, p("536 тысяч просмотров"))
+        assertEquals(1_500_000_000L, p("1,5 миллиарда просмотров"))
+        assertEquals(2_000L, p("2 thousand views"))
         assertEquals(1_200_000L, p("1,2 млн просмотров"))
         assertEquals(2_000_000_000L, p("2 млрд просмотров"))
         assertEquals(456L, p("456 просмотров"))
@@ -428,6 +451,55 @@ class LogicTest {
         )
         assertEquals("next", InnerTube.continuation(root))
         assertNull(InnerTube.continuation(JsonParser.`object`().from("""{"contents":{}}""")))
+    }
+
+    @Test
+    fun accountFeedViews() {
+        // Карточка ленты аккаунта: новая («77 млн» и подпись для незрячих) и прежняя (всё в тексте).
+        fun views(part: String) = InnerTube.lockupViews(
+            JsonParser.`object`().from(
+                """{"metadata":{"lockupMetadataViewModel":{"title":{"content":"5 просмотров"},"metadata":{"contentMetadataViewModel":{"metadataRows":[
+                {"metadataParts":[{"text":{"content":"Канал"}}]},{"metadataParts":[$part{"text":{"content":"4 мес. назад"}}]}]}}}}}""",
+            ),
+        )
+        assertEquals(77_000_000L, views("""{"text":{"content":"77 млн"},"accessibilityLabel":"77 миллионов просмотров"},"""))
+        assertEquals(13_000L, views("""{"text":{"content":"13 тыс. просмотров"}},"""))
+        assertNull(views(""))
+    }
+
+    @Test
+    fun russianCountsForNewPipe() {
+        val fix = com.tube.player.youtube.NewPipeDownloader::readableCounts
+        fun count(text: String) = org.schabi.newpipe.extractor.utils.Utils.mixedNumberWordToLong(text)
+        assertEquals("""{"content":"3K просмотра"}""", fix("""{"content":"3 тыс. просмотра"}"""))
+        assertEquals("""{"content":"1.2M подписчиков"}""", fix("{\"content\":\"1,2\u00a0млн\u00a0подписчиков\"}"))
+        assertEquals("""{"content":"82M просмотров"}""", fix("{\"content\":\"82\u00a0миллиона просмотров\"}"))
+        assertEquals("""{"content":"536K просмотров"}""", fix("""{"content":"536 тысяч просмотров"}"""))
+        assertEquals("""{"content":"1.5B просмотров"}""", fix("""{"content":"1,5 миллиарда просмотров"}"""))
+        assertEquals("""{"content":"536K views"}""", fix("""{"content":"536 thousand views"}"""))
+        assertEquals("""{"text":{"content":"77M"},"accessibilityLabel":"77M просмотров"}""", fix("""{"text":{"content":"77 млн"},"accessibilityLabel":"77 миллионов просмотров"}"""))
+        assertEquals("""{"text":{"content":"536K"}}""", fix("""{"text":{"content":"536 тыс."}}"""))
+        assertEquals("""{"content":"77 200 573 просмотра"}""", fix("""{"content":"77 200 573 просмотра"}"""))
+        assertEquals(1_200_000L, count("1.2M подписчиков"))
+        assertEquals(3_000L, count("3K просмотра"))
+        val description = """{"content":"Уже 5 млн просмотров, спасибо"}"""
+        assertEquals(description, fix(description))
+    }
+
+    @Test
+    fun textLinksAndErrors() {
+        val u = "https://www.youtube.com/watch?v=aaaaaaaaaaa"
+        assertEquals(83, com.tube.player.youtube.linkSeconds("$u&t=83"))
+        assertEquals(83, com.tube.player.youtube.linkSeconds("$u&t=83s"))
+        assertEquals(3723, com.tube.player.youtube.linkSeconds("$u&t=1h2m3s"))
+        assertNull(com.tube.player.youtube.linkSeconds(u))
+        assertNull(com.tube.player.youtube.linkSeconds("$u&t=abc"))
+        assertEquals("https://example.com/a?b=1", com.tube.player.youtube.unwrapLink("https://www.youtube.com/redirect?event=x&q=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1"))
+        assertEquals("чужая схема не разворачивается", 0, listOf(com.tube.player.youtube.unwrapLink("https://www.youtube.com/redirect?q=intent%3A%2F%2Fx")).count { it.startsWith("intent") })
+        val ru = com.tube.ui.i18n.AppLanguage.Russian
+        assertTrue(com.tube.player.ui.Format.error("SOCKS: Host unreachable", ru)!!.startsWith("Нет связи"))
+        assertEquals("Что-то новое", com.tube.player.ui.Format.error("Что-то новое", ru))
+        assertEquals(listOf(-1, 0, 1), listOf(100f, 500f, 900f).map { com.tube.player.ui.tapZone(it, 1000) })
     }
 
     @Test

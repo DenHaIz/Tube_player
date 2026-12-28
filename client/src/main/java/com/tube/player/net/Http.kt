@@ -145,6 +145,8 @@ object KeepPostRedirects : Interceptor {
 }
 
 object Http {
+    private const val CALL_TIMEOUT_S = 60L
+
     /** User-Agent обычного браузера — как у NewPipe. */
     const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
@@ -158,6 +160,9 @@ object Http {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
+        // Весь запрос — не дольше минуты: замедленный провайдером ответ капает по чуть-чуть, и readTimeout (пауза между
+        // порциями) не срабатывает никогда — лента «грузилась» бесконечно, а сторож ничего не знал.
+        .callTimeout(CALL_TIMEOUT_S, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -167,5 +172,7 @@ object Http {
         .followSslRedirects(false)
         .addInterceptor(KeepPostRedirects)
         .readTimeout(20, TimeUnit.SECONDS)
+        // Кусок видео читается столько, сколько нужно плееру; застревание он замечает сам.
+        .callTimeout(0, TimeUnit.SECONDS)
         .build()
 }

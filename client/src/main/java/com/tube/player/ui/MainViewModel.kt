@@ -19,10 +19,17 @@ import com.tube.player.youtube.Paged
 import com.tube.player.youtube.PlaylistItem
 import com.tube.player.youtube.SearchFilter
 import com.tube.player.youtube.VideoItem
+import com.tube.player.youtube.YoutubeLink
+import com.tube.player.youtube.watchUrl
+import com.tube.player.youtube.youtubeLink
 import kotlinx.coroutines.Job
+import com.tube.player.youtube.linkSeconds
+import com.tube.player.youtube.unwrapLink
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -115,6 +122,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val session = ForYouSession().also { forYouSession = it }
         if (account.value != null) {
             runCatching { accountFirst(session) }.getOrNull()?.let { return it }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
         }
         val local = if (historyUrls().isEmpty()) emptyList() else localPage(session)
         // Истории ещё нет — свежие видео подписок (если есть) вперемешку с трендами, а не только чужой тренд.
@@ -234,12 +242,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private var suggestJob: Job? = null
 
+    /** Поиск открыли кнопкой — поле ждёт ввода; при возврате из канала к результатам клавиатура их не закрывает. */
+    var searchFieldWanted = false
+
+    fun openSearch() {
+        searchFieldWanted = true
+        push(Route.Search)
+    }
+
     fun onQueryChange(text: String) {
         query = text
         suggestJob?.cancel()
         suggestJob = viewModelScope.launch {
             delay(250)
-            suggestions = runCatching { repo.suggestions(text) }.getOrDefault(emptyList()).take(8)
+            val found = runCatching { repo.suggestions(text) }.getOrDefault(emptyList()).distinct().take(8)
+            // Отменённый запрос (уже набрали дальше или нажали «Найти») подсказки не трогает.
+            ensureActive()
+            suggestions = found
         }
     }
 
@@ -247,6 +266,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val q = text.trim()
         if (q.isEmpty()) return
         query = q
+        // Подсказки, пришедшие после «Найти», закрыли бы собой результаты.
+        suggestJob?.cancel()
         suggestions = emptyList()
         container.library.searched(q)
         val filter = searchFilter
@@ -277,6 +298,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun subscriptionVideos(): List<FeedItem> {
         if (account.value != null) {
             runCatching { container.innerTube.subscriptionsFeed() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { return it }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
         }
         val channels = container.library.subscriptions.items.value
         if (channels.isEmpty()) return emptyList()
@@ -292,7 +314,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun comments(url: String): CommentsModel = commentModels.getOrPut(url) {
         if (commentModels.size > 10) commentModels.remove(commentModels.keys.first())
-        CommentsModel(viewModelScope, repo, url)
+        CommentsModel(viewModelScope) { page -> repo.comments(url, page) }
     }
 
     // Каналы и плейлисты
@@ -363,15 +385,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         playerExpanded = true
     }
 
-    fun openUrl(url: String) {
-        when {
-            "/channel/" in url || "/@" in url || "/c/" in url || "/user/" in url -> push(Route.Channel(url, ""))
-            "list=" in url && "v=" !in url -> push(Route.Playlist(url, ""))
-            else -> {
-                container.playback.open(url)
-                playerExpanded = true
-            }
+    /**
+     * Ссылка из описания или комментария: таймкод этого видео — перемотка, YouTube — внутри плеера.
+     * Возвращает внешний адрес, который надо открыть в браузере, или null — уже обработано.
+     */
+    fun openTextLink(url: String): String? {
+        val target = unwrapLink(url)
+        val current = container.playback.state.value.item?.id
+        val link = youtubeLink(target)
+        val seconds = linkSeconds(target)
+        if (link is YoutubeLink.Video && link.id == current) {
+            seconds?.let { container.playback.player.seekTo(it * 1000L) }
+            return null
         }
+        return if (openUrl(target)) null else target
+    }
+
+    /** Ссылка из другого приложения. false — это не видео, канал или плейлист YouTube: ничего не меняется. */
+    fun openUrl(url: String): Boolean {
+        when (val link = youtubeLink(url)) {
+            is YoutubeLink.Video -> openVideo(VideoItem(watchUrl(link.id), ""))
+            is YoutubeLink.Channel -> push(Route.Channel(link.url, ""))
+            is YoutubeLink.Playlist -> push(Route.Playlist(link.url, ""))
+            is YoutubeLink.Search -> {
+                push(Route.Search)
+                submitSearch(link.query)
+            }
+            YoutubeLink.Home -> playerExpanded = false
+            null -> return false
+        }
+        return true
     }
 
     fun push(route: Route) {
@@ -414,18 +457,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Лайк/дизлайк: сразу в библиотеке, а при входе в аккаунт — ещё и на YouTube (в фоне). */
     fun like(video: VideoItem) {
-        val on = container.library.toggleLike(video)
-        syncRating(video.id) { if (on) container.innerTube.like(it) else container.innerTube.removeLike(it) }
+        // Открыто по ссылке и ещё не загрузилось — в «Понравившиеся» попала бы карточка без названия.
+        if (video.title.isBlank()) return
+        container.library.toggleLike(video)
+        syncRating(video.id)
     }
 
     fun dislike(video: VideoItem) {
-        val on = container.library.toggleDislike(video)
-        syncRating(video.id) { if (on) container.innerTube.dislike(it) else container.innerTube.removeLike(it) }
+        container.library.toggleDislike(video)
+        syncRating(video.id)
     }
 
-    private fun syncRating(id: String, call: suspend (String) -> Unit) {
+    private val ratingJobs = HashMap<String, Job>()
+
+    /**
+     * Оценка на YouTube: один запрос с итогом после быстрых нажатий. Раньше каждое нажатие слало свой запрос
+     * параллельно, и последним мог дойти не последний.
+     */
+    private fun syncRating(id: String) {
         if (account.value == null) return
-        viewModelScope.launch { runCatching { call(id) } }
+        val previous = ratingJobs[id]
+        ratingJobs[id] = viewModelScope.launch {
+            previous?.cancelAndJoin()
+            delay(400)
+            runCatching {
+                val api = container.innerTube
+                when {
+                    container.library.isLiked(id) -> api.like(id)
+                    container.library.isDisliked(id) -> api.dislike(id)
+                    else -> api.removeLike(id)
+                }
+            }
+        }
     }
 
     fun isSubscribed(url: String?) = container.library.isSubscribed(url)
@@ -437,6 +500,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     var importing by mutableStateOf(false)
         private set
+    /** Сколько каналов перенесено; [IMPORT_FAILED] — не вышло. */
     var importedCount by mutableStateOf<Int?>(null)
         private set
 
@@ -445,9 +509,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (importing) return
         importing = true
         viewModelScope.launch {
-            val channels = runCatching { container.innerTube.subscribedChannels() }.getOrDefault(emptyList())
-            container.library.subscribeAll(channels)
-            importedCount = channels.size
+            val channels = runCatching { container.innerTube.subscribedChannels() }.getOrNull()
+            channels?.let(container.library::subscribeAll)
+            importedCount = channels?.size ?: IMPORT_FAILED
             importing = false
             subscriptionsFeed.refresh()
         }
@@ -468,9 +532,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun signOut() {
         container.accounts.clear()
-        android.webkit.CookieManager.getInstance().removeAllCookies(null)
-        android.webkit.CookieManager.getInstance().flush()
-        android.webkit.WebStorage.getInstance().deleteAllData()
+        // Без системного WebView (удалён, обновляется) эти вызовы бросают исключение — чистить там нечего.
+        runCatching {
+            android.webkit.CookieManager.getInstance().removeAllCookies(null)
+            android.webkit.CookieManager.getInstance().flush()
+            android.webkit.WebStorage.getInstance().deleteAllData()
+        }
         homeFeeds.remove(HomeSection.ForYou)
         importedCount = null
     }
@@ -482,6 +549,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch { container.updates.checkIfDue() }
+        viewModelScope.launch {
+            container.revived.collect {
+                (homeFeeds.values + channels.values.map { it.feed } + playlists.values + listOfNotNull(searchFeed, subscriptionsFeed)).forEach { it.revive() }
+                commentModels.values.forEach { it.revive() }
+            }
+        }
     }
 
     fun checkUpdate() = viewModelScope.launch { container.updates.check() }
@@ -495,7 +568,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val hideShorts: StateFlow<Boolean> = container.settings.map { it?.hideShorts == true }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     fun settingsAction(block: suspend com.tube.player.data.SettingsRepository.() -> Unit) {
-        viewModelScope.launch { container.settingsRepository.block() }
+        viewModelScope.launch { runCatching { container.settingsRepository.block() } }
     }
 
     // Для скриншотов и превью: готовые данные без сети.

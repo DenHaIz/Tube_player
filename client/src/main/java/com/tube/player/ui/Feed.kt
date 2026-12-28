@@ -59,6 +59,11 @@ class Feed(
         }
     }
 
+    /** Связь вернулась: пустой список с ошибкой загружается сам, без нажатия «Повторить». */
+    fun revive() {
+        if (started && !state.loading && state.error != null && state.items.isEmpty()) refresh()
+    }
+
     fun loadMore() {
         val page = next ?: return
         val loader = more ?: return

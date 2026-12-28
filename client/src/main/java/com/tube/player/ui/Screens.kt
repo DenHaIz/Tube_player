@@ -4,6 +4,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.background
 import com.tube.ui.theme.Shapes
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -221,6 +224,7 @@ fun LibraryScreen(
         }
         return
     }
+    var allLiked by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val resume = history.filter { it.positionMs > 10_000 && !it.finished }.take(6)
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
         val phone = maxWidth < 600.dp
@@ -241,13 +245,26 @@ fun LibraryScreen(
                     historyItems(resume, "c", onOpen, onRemove)
                 }
                 if (liked.isNotEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle(tr("Понравившиеся", "Liked videos"), Modifier.padding(horizontal = inset)) }
-                    items(liked.size.coerceAtMost(12), key = { "l" + liked[it].id }) { i -> VideoCard(liked[i], onClick = { onOpen(liked[i]) }) }
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Row(Modifier.fillMaxWidth().padding(start = inset), verticalAlignment = Alignment.CenterVertically) {
+                            SectionTitle(tr("Понравившиеся", "Liked videos"), Modifier.weight(1f))
+                            if (liked.size > LIKED_SHOWN) TextAction(if (allLiked) tr("Свернуть", "Show less") else tr("Все", "All") + " · ${liked.size}", { allLiked = !allLiked })
+                        }
+                    }
+                    items(if (allLiked) liked.size else liked.size.coerceAtMost(LIKED_SHOWN), key = { "l" + liked[it].id }) { i -> VideoCard(liked[i], onClick = { onOpen(liked[i]) }) }
                 }
-                item(span = { GridItemSpan(maxLineSpan) }) {
+                if (history.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                    // Вся история стирается без возврата — только со второго нажатия.
+                    var sure by remember { mutableStateOf(false) }
+                    androidx.compose.runtime.LaunchedEffect(sure) {
+                        if (sure) {
+                            kotlinx.coroutines.delay(3000)
+                            sure = false
+                        }
+                    }
                     Row(Modifier.fillMaxWidth().padding(start = inset), verticalAlignment = Alignment.CenterVertically) {
                         SectionTitle(tr("История", "History"), Modifier.weight(1f))
-                        TextAction(tr("Очистить", "Clear"), onClear)
+                        TextAction(if (sure) tr("Точно очистить?", "Clear all?") else tr("Очистить", "Clear"), { if (sure) onClear() else sure = true }, danger = sure)
                     }
                 }
                 historyItems(history, "h", onOpen, onRemove)
@@ -256,13 +273,16 @@ fun LibraryScreen(
     }
 }
 
+/** Сколько понравившихся видно до нажатия «Все». */
+private const val LIKED_SHOWN = 12
+
 /** Текстовая кнопка цвета акцента — как «Все» / «Очистить» в YouTube. */
 @Composable
-fun TextAction(text: String, onClick: () -> Unit) {
+fun TextAction(text: String, onClick: () -> Unit, danger: Boolean = false) {
     Text(
         text,
         style = MaterialTheme.typography.labelLarge,
-        color = TubeTheme.colors.accent,
+        color = if (danger) TubeTheme.colors.danger else TubeTheme.colors.accent,
         modifier = Modifier.bouncyClickable(pressedScale = 0.92f, onClick = onClick).padding(horizontal = 12.dp, vertical = 12.dp),
     )
 }

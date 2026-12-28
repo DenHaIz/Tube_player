@@ -29,6 +29,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -47,7 +50,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -183,8 +189,19 @@ fun PlayerView(
     // Растянуть во весь экран без рамок (обрезая края) — только в полноэкранном режиме.
     var fill by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf<String?>(null) }
-    // Удержание пальца в правой половине — ×2, пока палец на экране (как в YouTube).
+    // Удержание пальца справа — ×2, пока палец на экране (как в YouTube).
     var boosting by remember { mutableStateOf(false) }
+    // Экран заблокирован (только во весь экран): касания ничего не меняют, тап показывает кнопку «Разблокировать».
+    var locked by rememberSaveable { mutableStateOf(false) }
+    var unlockAt by remember { mutableLongStateOf(0L) }
+    // Перетаскивание полосы: время под пальцем (мс), −1 — не тянут.
+    val scrub = remember { mutableLongStateOf(-1L) }
+    // Кнопки, всплывшие после тапа, первые 250 мс не нажимаются: второе касание двойного тапа попадало в «паузу» или полосу.
+    var armed by remember { mutableStateOf(initiallyVisible) }
+    // Полный экран: видео чуть опускается за пальцем — видно, что свайп вниз сейчас выведет из режима.
+    var pull by remember { mutableFloatStateOf(0f) }
+    val touch = remember { TouchState() }
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
     // Пульт телевизора: видео — сам элемент фокуса. Во весь экран без контролов: «ОК» — пауза/играть,
     // ←/→ — ∓10 с, ↑/↓ — показать контролы (фокус на «пауза»); «назад» прячет контролы. На странице видео
@@ -213,8 +230,24 @@ fun PlayerView(
         androidx.activity.compose.BackHandler(enabled = fullscreen && controls) { controls = false }
     }
 
-    LaunchedEffect(controls, touchedAt, progress.playing) {
-        if (controls && progress.playing) {
+    LaunchedEffect(controls) {
+        if (controls && !armed) {
+            delay(ArmMs)
+            armed = true
+        } else if (!controls) {
+            armed = false
+        }
+    }
+    LaunchedEffect(unlockAt) {
+        if (unlockAt != 0L) {
+            delay(2500)
+            unlockAt = 0L
+        }
+    }
+    val scrubbing by remember { derivedStateOf { scrub.longValue >= 0 } }
+    androidx.activity.compose.BackHandler(enabled = locked && fullscreen) { unlockAt = System.currentTimeMillis() }
+    LaunchedEffect(controls, touchedAt, progress.playing, scrubbing) {
+        if (controls && progress.playing && !scrubbing) {
             // С пульта до кнопок идти дольше, чем дотянуться пальцем, — на телевизоре контролы видны 5 с.
             delay(if (tv) 5000 else 3000)
             controls = false
@@ -233,7 +266,12 @@ fun PlayerView(
             hint = null
         }
     }
-    LaunchedEffect(fullscreen) { if (!fullscreen) fill = false }
+    LaunchedEffect(fullscreen) {
+        if (!fullscreen) {
+            fill = false
+            locked = false
+        }
+    }
     // Масштаб видео: 1 — вписано целиком, [fillScale] — заполняет экран (края обрезаются).
     val zoom = remember { androidx.compose.animation.core.Animatable(1f) }
     var gestureCoords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
@@ -300,15 +338,26 @@ fun PlayerView(
                 },
             ),
     ) {
-        val width = constraints.maxWidth.toFloat()
         val boxAspect = constraints.maxWidth.toFloat() / constraints.maxHeight.coerceAtLeast(1)
         val fillScale = if (fullscreen) maxOf(boxAspect / progress.aspect, progress.aspect / boxAspect).coerceIn(1f, 3f) else 1f
+        // Обработчики касаний живут дольше одной перекомпоновки (поворот, другое видео) — значения читают свежие.
+        val currentFillScale by rememberUpdatedState(fillScale)
+        val currentSwipe by rememberUpdatedState(onSwipe)
+        val currentSwipeEnd by rememberUpdatedState(onSwipeEnd)
+        val currentFullscreen by rememberUpdatedState(fullscreen)
         LaunchedEffect(fill, fillScale, pinching) {
             if (!pinching) zoom.animateTo(if (fill && fullscreen) fillScale else 1f, androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 420f))
         }
         // Видео или обложка. TextureView, а не SurfaceView: поверхность SurfaceView — «дыра» под окном, она не обрезается
         // и отстаёт от анимаций (при свайпе видео «проваливалось» под текст); TextureView движется вместе с экраном.
-        Box(Modifier.fillMaxSize().clipToBounds()) {
+        Box(
+            Modifier.fillMaxSize().clipToBounds().graphicsLayer {
+                val f = (pull / size.height).coerceIn(0f, 1f)
+                translationY = pull * 0.35f
+                scaleX = 1f - 0.2f * f
+                scaleY = 1f - 0.2f * f
+            },
+        ) {
             when {
                 player != null && !state.popup -> VideoSurface(
                     player,
@@ -329,41 +378,64 @@ fun PlayerView(
                     // Двойной тап распознаётся сами, без onDoubleTap: тот задерживает одиночный тап на ~0,3 с,
                     // и контролы появлялись с запозданием. Теперь первый тап показывает их сразу, а второй
                     // в той же половине в пределах 300 мс — перемотка (контролы при этом прячутся).
+                    // Края экрана (ладонь, жесты системы) не участвуют; размеры — нынешние (`size`), а не те, что были до поворота.
+                    // Перемотка — только в крайних третях: двойной тап посередине ничего не проматывает. По краям одиночный
+                    // тап ждёт 0,2 с — вдруг это начало двойного (контролы не мелькают), посередине — срабатывает сразу.
                     var lastTapAt = 0L
                     var lastTapSide = 0
+                    var pendingTap: kotlinx.coroutines.Job? = null
+                    fun atEdge(o: Offset) = currentFullscreen && nearEdge(o, size, EdgeGuard.toPx())
                     detectTapGestures(
                         onPress = { offset ->
                             val p = player
-                            if (p != null && offset.x > width / 2) {
+                            if (p != null && !locked && !atEdge(offset) && tapZone(offset.x, size.width) > 0) {
                                 var base = 1f
                                 val boost = scope.launch {
-                                    delay(viewConfiguration.longPressTimeoutMillis)
+                                    delay(BoostMs)
+                                    // Палец уже едет (свайп, щипок) или видео на паузе — это не «ускорить».
+                                    if (touch.moved || !p.isPlaying) return@launch
                                     base = p.playbackParameters.speed
                                     p.setPlaybackSpeed(2f)
-                                    if (!p.isPlaying) p.play()
                                     boosting = true
                                     controls = false
+                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                                 }
-                                tryAwaitRelease()
-                                boost.cancel()
-                                if (boosting) {
-                                    p.setPlaybackSpeed(base)
-                                    boosting = false
+                                try {
+                                    tryAwaitRelease()
+                                } finally {
+                                    // И при отмене (ушли в PiP, повернули телефон): иначе видео оставалось на ×2.
+                                    boost.cancel()
+                                    if (boosting) {
+                                        p.setPlaybackSpeed(base)
+                                        boosting = false
+                                    }
                                 }
                             }
                         },
                         // Задан, чтобы отпускание после удержания не считалось тапом.
                         onLongPress = {},
                         onTap = { offset ->
-                            val side = if (offset.x > width / 2) 1 else -1
+                            val side = tapZone(offset.x, size.width)
                             val now = System.currentTimeMillis()
                             when {
+                                locked -> unlockAt = now
+                                atEdge(offset) -> Unit
                                 // Сразу после двойного тапа одиночные тапы продолжают перемотку, как в YouTube.
-                                seekVisible && now - seekAt < 800 -> seek(side)
-                                now - lastTapAt < DoubleTapMs && side == lastTapSide -> seek(side)
-                                else -> {
+                                side != 0 && (seekVisible && now - seekAt < 800 || now - lastTapAt < DoubleTapMs && side == lastTapSide) -> {
+                                    pendingTap?.cancel()
+                                    seek(side)
+                                }
+                                side == 0 -> {
                                     controls = !controls
                                     touchedAt = now
+                                }
+                                else -> {
+                                    pendingTap?.cancel()
+                                    pendingTap = scope.launch {
+                                        delay(SingleTapMs)
+                                        controls = !controls
+                                        touchedAt = System.currentTimeMillis()
+                                    }
                                 }
                             }
                             lastTapAt = now
@@ -440,6 +512,12 @@ fun PlayerView(
                 .pointerInput(fullscreen) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        touch.moved = false
+                        // Заблокировано или палец у края (шторка, «назад», ладонь) — не жест плеера.
+                        if (locked || fullscreen && nearEdge(down.position, size, EdgeGuard.toPx())) {
+                            touch.moved = true
+                            return@awaitEachGesture
+                        }
                         // Положение пальца — в координатах окна: плеер сам едет вместе со страницей, и в его
                         // собственных координатах палец «стоял бы на месте» — отсюда были рывки.
                         fun windowY(change: androidx.compose.ui.input.pointer.PointerInputChange): Float =
@@ -455,24 +533,28 @@ fun PlayerView(
                             val event = awaitPointerEvent()
                             if (event.changes.count { it.pressed } >= 2) {
                                 pinch = true
+                                touch.moved = true
                                 pinchZoom *= event.calculateZoom()
                                 event.changes.forEach { it.consume() }
                                 if (fullscreen) {
                                     // Видео следует за пальцами (с лёгким «резиновым» запасом за пределами).
                                     pinching = true
-                                    val base = if (fill) fillScale else 1f
-                                    scope.launch { zoom.snapTo((base * pinchZoom).coerceIn(0.9f, fillScale * 1.1f)) }
+                                    val base = if (fill) currentFillScale else 1f
+                                    scope.launch { zoom.snapTo((base * pinchZoom).coerceIn(0.9f, currentFillScale * 1.1f)) }
                                 }
                             } else if (!pinch) {
                                 pan += event.calculatePan()
                                 val change = event.changes.first()
                                 val y = windowY(change)
                                 tracker.addPosition(change.uptimeMillis, Offset(0f, y))
-                                if (!vertical && abs(pan.y) > viewConfiguration.touchSlop && abs(pan.y) > abs(pan.x) * 1.5f) vertical = true
+                                if (pan.getDistance() > viewConfiguration.touchSlop) touch.moved = true
+                                // Во весь экран палец должен вести почти отвесно и подальше — случайный мазок не свайп.
+                                val slop = viewConfiguration.touchSlop * if (fullscreen) 2f else 1f
+                                if (!vertical && !boosting && abs(pan.y) > slop && abs(pan.y) > abs(pan.x) * if (fullscreen) 2f else 1.5f) vertical = true
                                 if (vertical) {
                                     event.changes.forEach { it.consume() }
                                     swipeY = y - startY
-                                    onSwipe(swipeY)
+                                    if (fullscreen) pull = swipeY.coerceAtLeast(0f) else currentSwipe(swipeY)
                                 }
                             }
                         } while (event.changes.any { it.pressed })
@@ -485,8 +567,9 @@ fun PlayerView(
                                 fill = false
                                 hint = lang.pick("Исходный размер", "Original size")
                             }
-                            vertical -> onSwipeEnd(swipeY, tracker.calculateVelocity().y)
+                            vertical -> currentSwipeEnd(swipeY, tracker.calculateVelocity().y)
                         }
+                        if (pull != 0f) scope.launch { androidx.compose.animation.core.animate(pull, 0f, animationSpec = Anim.move()) { v, _ -> pull = v } }
                         // После щипка масштаб плавно доезжает до выбранного состояния.
                         pinching = false
                     }
@@ -533,7 +616,7 @@ fun PlayerView(
                 Icon(if (seekSide > 0) TubeIcons.Forward else TubeIcons.Rewind, null, tint = Color.White, modifier = Modifier.size(28.dp))
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    if (seekTotal < 60) lang.pick("$seekTotal секунд", "$seekTotal seconds") else Format.millis(seekTotal * 1000L),
+                    if (seekTotal < 60) "$seekTotal " + lang.plural(seekTotal, "секунда", "секунды", "секунд", "second", "seconds") else Format.millis(seekTotal * 1000L),
                     style = MaterialTheme.typography.labelLarge,
                     color = Color.White,
                 )
@@ -548,7 +631,7 @@ fun PlayerView(
                 }
             }
         }
-        hint?.let { Pill(it, Modifier.align(Alignment.TopCenter).padding(top = 24.dp)) }
+        hint?.let { Pill(it, Modifier.align(Alignment.TopCenter).padding(top = if (fullscreen && controls) 92.dp else 24.dp)) }
         AnimatedVisibility(
             boosting,
             Modifier.align(Alignment.TopCenter).padding(top = 16.dp),
@@ -575,10 +658,17 @@ fun PlayerView(
             ThinProgress(progress, visibleSegments(state, settings))
         }
 
-        AnimatedVisibility(controls && state.error == null, Modifier.fillMaxSize(), enter = fadeIn(androidx.compose.animation.core.tween(90)), exit = fadeOut(Anim.out())) {
+        AnimatedVisibility(controls && !locked && state.error == null, Modifier.fillMaxSize(), enter = fadeIn(androidx.compose.animation.core.tween(90)), exit = fadeOut(Anim.out())) {
             Controls(
                 player, state, progress, fullscreen,
                 tv = tv, playFocus = playFocus,
+                scrub = scrub,
+                armed = { armed || tv },
+                onLock = {
+                    locked = true
+                    controls = false
+                    unlockAt = System.currentTimeMillis()
+                },
                 modifier = if (tv) Modifier.focusRequester(controlsFocus).focusGroup() else Modifier,
                 onToggle = { touchedAt = System.currentTimeMillis() },
                 onFullscreen = onFullscreen, onMinimize = onMinimize, onQuality = onQuality, onPopup = onPopup, onPip = onPip,
@@ -591,24 +681,55 @@ fun PlayerView(
             )
         }
 
-        // SponsorBlock: кнопка «Пропустить» и подсказка «Пропущено» с отменой.
-        val button = state.skipButton
+        AnimatedVisibility(
+            locked && unlockAt != 0L,
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp),
+            enter = fadeIn(Anim.fade()) + slideInVertically(Anim.move()) { it / 2 },
+            exit = fadeOut(Anim.out()),
+        ) {
+            Row(
+                Modifier
+                    .bouncyClickable(pressedScale = 0.94f) {
+                        locked = false
+                        unlockAt = 0L
+                        controls = true
+                        touchedAt = System.currentTimeMillis()
+                    }
+                    .background(Color.Black.copy(alpha = 0.7f), RoundedPill)
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(TubeIcons.Lock, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(12.dp))
+                Text(tr("Разблокировать экран", "Unlock screen"), style = MaterialTheme.typography.labelLarge, color = Color.White)
+            }
+        }
+
+        // SponsorBlock: кнопка «Пропустить» и подсказка «Пропущено» с отменой. Во весь экран нижний блок контролов выше —
+        // прежние 72dp клали кнопку прямо на полосу и время.
+        val lift by androidx.compose.animation.core.animateDpAsState(if (!controls || locked) 20.dp else if (fullscreen) 128.dp else 72.dp, Anim.move(), label = "skipLift")
+        val button = state.skipButton.takeIf { !locked }
         AnimatedVisibility(
             button != null,
-            Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = if (controls) 72.dp else 20.dp),
+            Modifier.align(Alignment.BottomEnd).padding(end = if (fullscreen) 28.dp else 16.dp, bottom = lift),
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
         ) {
-            button?.let { PillButton(tr("Пропустить: ", "Skip: ") + lang.pick(it.category.ru, it.category.en), onClick = onSkip, icon = TubeIcons.Skip, filled = true, compact = true) }
+            // Последняя метка: кнопка уезжает со своим текстом, а не пропадает сразу.
+            var shown by remember { mutableStateOf(button) }
+            if (button != null) shown = button
+            shown?.let { PillButton(tr("Пропустить: ", "Skip: ") + lang.pick(it.category.ru, it.category.en), onClick = onSkip, icon = TubeIcons.Skip, filled = true, compact = true) }
         }
         val skipped = state.skipped
         AnimatedVisibility(
             skipped != null,
-            Modifier.align(Alignment.BottomCenter).padding(bottom = if (controls) 72.dp else 20.dp),
+            Modifier.align(Alignment.BottomCenter).padding(bottom = lift),
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
         ) {
-            skipped?.let {
+            var shown by remember { mutableStateOf(skipped) }
+            if (skipped != null) shown = skipped
+            shown?.let {
                 Row(
                     Modifier.background(Color.Black.copy(alpha = 0.7f), RoundedPill).padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -621,25 +742,33 @@ fun PlayerView(
         }
 
         AnimatedVisibility(state.error != null, Modifier.align(Alignment.Center), enter = fadeIn(Anim.fade()), exit = fadeOut(Anim.out())) {
-            val error = state.error.orEmpty()
+            val error = Format.error(state.error, lang).orEmpty()
             Column(
                 Modifier.padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(tr("Видео не загрузилось", "Video failed to load"), style = MaterialTheme.typography.titleMedium, color = Color.White, textAlign = TextAlign.Center)
-                Text(error, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.75f), textAlign = TextAlign.Center, maxLines = 3)
+                Text(error, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.75f), textAlign = TextAlign.Center, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 PillButton(tr("Повторить", "Retry"), onClick = onRetry, filled = true, compact = true)
             }
         }
     }
 }
 
+/** Отступ от выреза камеры — одинаковый с обеих сторон: иначе «пауза» стояла не по центру видео. */
+@Composable
+private fun cutoutSide(): androidx.compose.ui.unit.Dp {
+    val insets = WindowInsets.displayCutout.asPaddingValues()
+    val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
+    return maxOf(insets.calculateLeftPadding(direction), insets.calculateRightPadding(direction))
+}
+
 /** Время «1:23 / 4:56» — единственное, что перерисовывается каждую четверть секунды в контролах. */
 @Composable
-private fun TimeLabel(progress: PlayerProgress, live: Boolean) {
+private fun TimeLabel(progress: PlayerProgress, live: Boolean, scrub: androidx.compose.runtime.LongState) {
     Text(
-        if (live) tr("Эфир", "Live") else Format.millis(progress.position) + " / " + Format.millis(progress.duration),
+        if (live) tr("Эфир", "Live") else Format.millis(scrub.longValue.takeIf { it >= 0 } ?: progress.position) + " / " + Format.millis(progress.duration),
         style = MaterialTheme.typography.labelLarge,
         color = Color.White,
     )
@@ -667,6 +796,29 @@ private fun visibleSegments(state: PlaybackState, settings: PlayerSettings) =
     if (settings.sponsorBlock) state.segments.filter { settings.sponsor[it.category] != SegmentAction.Off } else emptyList()
 
 private const val DoubleTapMs = 300L
+/** Сколько одиночный тап у края ждёт второго. */
+private const val SingleTapMs = 200L
+/** Сколько всплывшие кнопки не нажимаются. */
+private const val ArmMs = 250L
+/** Удержание до ×2 — чуть дольше системного долгого нажатия (0,4 с). */
+private const val BoostMs = 500L
+/** Полоса у краёв полного экрана, где касания — не жесты плеера. */
+private val EdgeGuard = 28.dp
+
+/** Палец сдвинулся или их несколько — общее для двух обработчиков касаний. */
+private class TouchState {
+    @Volatile var moved = false
+}
+
+/** Зона тапа: −1 — левые 35% (назад), 1 — правые 35% (вперёд), 0 — середина. */
+internal fun tapZone(x: Float, width: Int): Int = when {
+    x < width * 0.35f -> -1
+    x > width * 0.65f -> 1
+    else -> 0
+}
+
+internal fun nearEdge(o: Offset, size: androidx.compose.ui.unit.IntSize, edge: Float): Boolean =
+    o.x < edge || o.y < edge || o.x > size.width - edge || o.y > size.height - edge
 
 private val RoundedPill = androidx.compose.foundation.shape.RoundedCornerShape(50)
 
@@ -687,45 +839,76 @@ private fun Controls(
     onFill: () -> Unit,
     tv: Boolean = false,
     playFocus: FocusRequester? = null,
+    scrub: androidx.compose.runtime.MutableLongState,
+    armed: () -> Boolean,
+    onLock: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f))) {
+    val scrubbing by remember { derivedStateOf { scrub.longValue >= 0 } }
+    val big = fullscreen && !tv
+    Box(modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = if (big) cutoutSide() else 0.dp)) {
         // Сверху: свернуть (во весь экран — растянуть), PiP, качество. Плавающее окно — кнопкой «Окно» под видео.
         Row(
-            Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal = if (tv) 28.dp else 8.dp, vertical = if (tv) 20.dp else 6.dp),
+            Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal = if (tv) 28.dp else if (big) 20.dp else 8.dp, vertical = if (tv) 20.dp else if (big) 16.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Телевизор: видео на SurfaceView не масштабируется слоем — «растянуть» там нет.
-            if (fullscreen && tv) {
-                // Телевизор: сверху — название видео (с дивана его не видно иначе).
-                Text(
-                    state.item?.title.orEmpty(),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(end = 16.dp),
-                )
-            } else if (fullscreen) {
-                ControlIcon(if (fill) TubeIcons.Shrink else TubeIcons.Expand, if (fill) tr("Исходный размер", "Original size") else tr("Растянуть", "Zoom to fill")) {
-                    onToggle()
-                    onFill()
+            val iconSize = if (big) 52 else 44
+            if (fullscreen) {
+                // Во весь экран — название видео: страницы под ним не видно.
+                Column(Modifier.weight(1f).padding(start = if (tv) 0.dp else 8.dp, end = 16.dp)) {
+                    Text(
+                        state.item?.title.orEmpty(),
+                        style = if (tv) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                    if (big) state.item?.channel?.takeIf { it.isNotEmpty() }?.let {
+                        Text(it, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.75f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                }
+                // Телевизор: видео на SurfaceView не масштабируется слоем — «растянуть» там нет, блокировать касания незачем.
+                if (big) {
+                    ControlIcon(TubeIcons.Lock, tr("Заблокировать экран", "Lock screen"), size = iconSize) { if (armed()) onLock() }
+                    ControlIcon(if (fill) TubeIcons.Shrink else TubeIcons.Expand, if (fill) tr("Исходный размер", "Original size") else tr("Растянуть", "Zoom to fill"), size = iconSize) {
+                        if (armed()) {
+                            onToggle()
+                            onFill()
+                        }
+                    }
                 }
             } else {
-                ControlIcon(TubeIcons.ChevronDown, tr("Свернуть", "Minimize"), onClick = onMinimize)
+                ControlIcon(TubeIcons.ChevronDown, tr("Свернуть", "Minimize")) { if (armed()) onMinimize() }
+                Spacer(Modifier.weight(1f))
             }
-            if (!(fullscreen && tv)) Spacer(Modifier.weight(1f))
             // Телевизор: «картинка в картинке» пультом не нужна.
-            if (!tv) ControlIcon(TubeIcons.Pip, tr("Картинка в картинке", "Picture-in-picture"), onClick = onPip)
-            ControlIcon(TubeIcons.Gear, tr("Качество", "Quality")) { onToggle(); onQuality() }
+            if (!tv) ControlIcon(TubeIcons.Pip, tr("Картинка в картинке", "Picture-in-picture"), size = iconSize) { if (armed()) onPip() }
+            ControlIcon(TubeIcons.Gear, tr("Качество", "Quality"), size = iconSize) {
+                if (armed()) {
+                    onToggle()
+                    onQuality()
+                }
+            }
+        }
+        // Тянут полосу — вместо кнопок крупно время, на которое попадём.
+        if (scrubbing) {
+            val from = remember { progress.position }
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                val target = scrub.longValue.coerceAtLeast(0)
+                val delta = target - from
+                Text(Format.millis(target), style = MaterialTheme.typography.headlineMedium, color = Color.White)
+                Text((if (delta < 0) "−" else "+") + Format.millis(abs(delta)), style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.8f))
+            }
         }
         // В центре: назад 10 с, пауза, вперёд 10 с.
-        Row(
+        if (!scrubbing) Row(
             Modifier.align(Alignment.Center),
-            horizontalArrangement = Arrangement.spacedBy(28.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (big) 52.dp else 28.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ControlIcon(TubeIcons.Rewind, tr("Назад 10 с", "Back 10 s"), size = 56) { onToggle(); player?.seekBack() }
+            val sideSize = if (big) 64 else 56
+            val playSize = if (big) 76 else 68
+            ControlIcon(TubeIcons.Rewind, tr("Назад 10 с", "Back 10 s"), size = sideSize) { onToggle(); player?.seekBack() }
             // Телевизор: кнопка не пропадает на время загрузки — иначе пропадал бы и фокус пульта на ней.
             if (!progress.buffering || tv) {
                 ControlIcon(
@@ -735,12 +918,12 @@ private fun Controls(
                         else -> TubeIcons.Play
                     },
                     if (progress.playing) tr("Пауза", "Pause") else tr("Играть", "Play"),
-                    size = 68,
+                    size = playSize,
                     animate = true,
                     modifier = if (playFocus != null) Modifier.focusRequester(playFocus) else Modifier,
                 ) {
                     onToggle()
-                    player?.let {
+                    if (armed()) player?.let {
                         when {
                             progress.ended -> { it.seekTo(0); it.play() }
                             it.isPlaying -> it.pause()
@@ -749,9 +932,9 @@ private fun Controls(
                     }
                 }
             } else {
-                Spacer(Modifier.size(68.dp))
+                Spacer(Modifier.size(playSize.dp))
             }
-            ControlIcon(TubeIcons.Forward, tr("Вперёд 10 с", "Forward 10 s"), size = 56) { onToggle(); player?.seekForward() }
+            ControlIcon(TubeIcons.Forward, tr("Вперёд 10 с", "Forward 10 s"), size = sideSize) { onToggle(); player?.seekForward() }
         }
         // Снизу: время, полоса с отрезками SponsorBlock, полный экран.
         // Во весь экран полоса выше: снизу жестовая панель системы, и палец не должен цеплять её.
@@ -764,10 +947,14 @@ private fun Controls(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val live = state.item?.live == true
-                TimeLabel(progress, live)
+                TimeLabel(progress, live, scrub)
                 Spacer(Modifier.weight(1f))
                 // Телевизор: из полного экрана выходят кнопкой «назад»; лишняя кнопка мешала бы пройти ↑ с полосы к «пауза».
-                if (!tv) ControlIcon(if (fullscreen) TubeIcons.FullscreenExit else TubeIcons.Fullscreen, tr("Во весь экран", "Fullscreen")) { onFullscreen(!fullscreen) }
+                if (!tv) ControlIcon(
+                    if (fullscreen) TubeIcons.FullscreenExit else TubeIcons.Fullscreen,
+                    if (fullscreen) tr("Выйти из полного экрана", "Exit fullscreen") else tr("Во весь экран", "Fullscreen"),
+                    size = if (big) 52 else 44,
+                ) { if (armed()) onFullscreen(!fullscreen) }
             }
             if (state.item?.live != true) {
                 SeekBar(
@@ -775,8 +962,9 @@ private fun Controls(
                     buffered = { progress.buffered },
                     duration = progress.duration,
                     segments = visibleSegments(state, settings),
-                    onSeek = { onToggle(); player?.seekTo(it) },
+                    onSeek = { if (armed()) { onToggle(); player?.seekTo(it) } },
                     onScrub = onToggle,
+                    scrub = scrub,
                     tv = tv,
                 )
             }
@@ -787,7 +975,7 @@ private fun Controls(
 @Composable
 private fun ControlIcon(icon: ImageVector, description: String, size: Int = 44, animate: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
     // Крупные кнопки по центру — на полупрозрачном круге, как в плеере YouTube.
-    val round = size >= 52
+    val round = size >= 56
     Box(
         modifier
             .size(size.dp)
@@ -821,6 +1009,8 @@ fun SeekBar(
     segments: List<com.tube.player.sponsorblock.Segment>,
     onSeek: (Long) -> Unit,
     onScrub: () -> Unit = {},
+    /** Сюда пишется время под пальцем, пока полосу тянут (−1 — не тянут). */
+    scrub: androidx.compose.runtime.MutableLongState = remember { mutableLongStateOf(-1L) },
     modifier: Modifier = Modifier,
     /** Пульт: полоса берёт фокус, ←/→ перематывают (удержание — всё быстрее). */
     tv: Boolean = false,
@@ -838,11 +1028,13 @@ fun SeekBar(
             keyTarget = -1L
         }
     }
+    // Полоса ушла с экрана посреди перетаскивания (PiP, поворот) — время под пальцем не должно остаться.
+    DisposableEffect(Unit) { onDispose { scrub.longValue = -1L } }
     // Позиция читается внутри рисования — полоса обновляется без перекомпоновки контролов.
     Box(
         modifier
             .fillMaxWidth()
-            .height(28.dp)
+            .height(32.dp)
             .then(
                 if (tv) {
                     Modifier
@@ -879,16 +1071,24 @@ fun SeekBar(
             }
             .pointerInput(duration) {
                 detectHorizontalDragGestures(
-                    onDragStart = { dragFraction = (it.x / size.width).coerceIn(0f, 1f) },
+                    onDragStart = {
+                        dragFraction = (it.x / size.width).coerceIn(0f, 1f)
+                        if (duration > 0) scrub.longValue = (dragFraction * duration).toLong()
+                    },
                     onDragEnd = {
                         if (duration > 0 && dragFraction >= 0) onSeek((dragFraction * duration).toLong())
                         dragFraction = -1f
+                        scrub.longValue = -1L
                     },
-                    onDragCancel = { dragFraction = -1f },
+                    onDragCancel = {
+                        dragFraction = -1f
+                        scrub.longValue = -1L
+                    },
                 ) { change, _ ->
                     change.consume()
                     onScrub()
                     dragFraction = (change.position.x / size.width).coerceIn(0f, 1f)
+                    if (duration > 0) scrub.longValue = (dragFraction * duration).toLong()
                 }
             },
         contentAlignment = Alignment.Center,

@@ -61,7 +61,10 @@ static int skip_name(const uint8_t *msg, int len, int pos)
     return -1;
 }
 
-/* Один запрос A или AAAA; 0 — адрес записан в out. */
+/* Сервер ответил «не смог» (DoH недоступен): AAAA спрашивать незачем — сразу системный DNS. */
+#define DNS_SERVFAIL -2
+
+/* Один запрос A или AAAA; 0 — адрес записан в out, DNS_SERVFAIL — сервер не смог, -1 — адреса нет или нет ответа. */
 static int query(const char *server, const char *name, int type, struct sockaddr_storage *out)
 {
     char host[64];
@@ -122,7 +125,9 @@ static int query(const char *server, const char *name, int type, struct sockaddr
     }
 
     int result = -1;
-    {
+    if (len >= 12 && (resp[3] & 0x0F) == 2) {
+        result = DNS_SERVFAIL;
+    } else {
         if (len >= 12 && (resp[3] & 0x0F) == 0) {
             int qd = (resp[4] << 8) | resp[5];
             int an = (resp[6] << 8) | resp[7];
@@ -184,7 +189,7 @@ int __wrap_getaddrinfo(const char *node, const char *service,
     int found = -1;
     if (family != AF_INET6)
         found = query(server, node, DNS_TYPE_A, &addr);
-    if (found != 0 && family != AF_INET)
+    if (found != 0 && found != DNS_SERVFAIL && family != AF_INET)
         found = query(server, node, DNS_TYPE_AAAA, &addr);
     if (found != 0)
         return __real_getaddrinfo(node, service, hints, res);

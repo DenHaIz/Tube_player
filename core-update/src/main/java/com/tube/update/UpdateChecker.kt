@@ -81,10 +81,14 @@ class UpdateChecker(private val context: Context, private val source: UpdateSour
         if (_state.value is UpdateState.Downloading) return
         if (!silent) _state.value = UpdateState.Checking
         val result = withContext(Dispatchers.IO) { runCatching { fetchLatest() } }
-        settings.setLastCheck(System.currentTimeMillis())
+        // Неудачная проверка (запуск без связи) не откладывает следующую на 6 часов.
+        if (result.isSuccess) settings.setLastCheck(System.currentTimeMillis())
+        // Пока шла тихая проверка, пользователь мог начать скачивание — его не перебиваем; сбой тихой проверки
+        // не прячет уже найденную версию.
+        if (silent && (_state.value is UpdateState.Downloading || result.isFailure)) return
         _state.value = result.fold(
             onSuccess = { release -> if (release != null) UpdateState.Available(release) else if (silent) UpdateState.Idle else UpdateState.UpToDate },
-            onFailure = { if (silent) UpdateState.Idle else UpdateState.Failed(it.message ?: it.javaClass.simpleName) },
+            onFailure = { UpdateState.Failed(it.message ?: it.javaClass.simpleName) },
         )
     }
 

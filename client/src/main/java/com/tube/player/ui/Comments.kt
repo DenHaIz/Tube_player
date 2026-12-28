@@ -8,10 +8,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,19 +31,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.fromHtml
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tube.player.youtube.Comment
-import com.tube.player.youtube.Repository
+import com.tube.player.youtube.CommentsPage
 import com.tube.ui.components.bouncyClickable
 import com.tube.ui.i18n.LocalLanguage
 import com.tube.ui.i18n.tr
@@ -51,9 +52,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.schabi.newpipe.extractor.Page
 
+/** Ответы под комментарием: загруженные и ключ следующих (null — это все). */
+data class Replies(val items: List<Comment> = emptyList(), val next: Page? = null, val loading: Boolean = false, val failed: Boolean = false)
+
 /** Комментарии одного видео: страницы по мере прокрутки и ответы, раскрываемые под комментарием. */
 @Stable
-class CommentsModel(private val scope: CoroutineScope, private val repo: Repository, val url: String) {
+class CommentsModel(private val scope: CoroutineScope, private val fetch: suspend (Page?) -> CommentsPage) {
     var items by mutableStateOf<List<Comment>>(emptyList())
         private set
     var count by mutableStateOf(-1)
@@ -69,9 +73,10 @@ class CommentsModel(private val scope: CoroutineScope, private val repo: Reposit
     private var next: Page? = null
     private var started = false
 
-    /** Ответы по id комментария; null в [repliesLoading] — не грузятся. */
-    val replies = mutableStateMapOf<String, List<Comment>>()
-    val repliesLoading = mutableStateMapOf<String, Boolean>()
+    /** Раскрытые ответы по id комментария; нет в карте — свёрнуты. */
+    val replies = mutableStateMapOf<String, Replies>()
+    /** Уже загруженные ответы: свернули и развернули снова — без сети. */
+    private val loadedReplies = HashMap<String, Replies>()
 
     fun ensure() {
         if (started) return
@@ -80,8 +85,14 @@ class CommentsModel(private val scope: CoroutineScope, private val repo: Reposit
     }
 
     fun retry() {
+        if (loading) return
         error = null
         load(next)
+    }
+
+    /** Связь вернулась: список с ошибкой загружается сам. */
+    fun revive() {
+        if (started && error != null) retry()
     }
 
     fun more() {
@@ -93,14 +104,15 @@ class CommentsModel(private val scope: CoroutineScope, private val repo: Reposit
         loading = true
         scope.launch {
             try {
-                val result = repo.comments(url, page)
+                val result = fetch(page)
                 if (page == null) {
                     count = result.count
                     disabled = result.disabled
                 }
                 items = (items + result.items).distinctBy { it.id }
+                // Пустая страница с тем же продолжением — конец, иначе запрашивали бы её без остановки.
+                end = result.next == null || (result.items.isEmpty() && result.next.id == next?.id && result.next.url == next?.url)
                 next = result.next
-                end = result.next == null || result.items.isEmpty()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -117,19 +129,44 @@ class CommentsModel(private val scope: CoroutineScope, private val repo: Reposit
             replies.remove(comment.id)
             return
         }
-        val page = comment.repliesPage ?: return
-        repliesLoading[comment.id] = true
+        val saved = loadedReplies[comment.id]
+        if (saved != null) {
+            replies[comment.id] = saved
+            return
+        }
+        loadReplies(comment.id, Replies(next = comment.repliesPage ?: return))
+    }
+
+    /** Следующая страница ответов («Ещё ответы») или повтор после ошибки. */
+    fun moreReplies(comment: Comment) {
+        val shown = replies[comment.id] ?: return
+        if (!shown.loading) loadReplies(comment.id, shown)
+    }
+
+    private fun loadReplies(id: String, from: Replies) {
+        val page = from.next ?: return
+        replies[id] = from.copy(loading = true, failed = false)
         scope.launch {
-            val list = runCatching { repo.comments(url, page).items }.getOrDefault(emptyList())
-            replies[comment.id] = list
-            repliesLoading.remove(comment.id)
+            val result = try {
+                val more = fetch(page)
+                // Без повторов: id — ключ строки списка, повтор уронил бы экран.
+                val all = (from.items + more.items).distinctBy { it.id }
+                Replies(all, next = more.next.takeIf { more.items.isNotEmpty() })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                from.copy(loading = false, failed = true)
+            }
+            if (!result.failed) loadedReplies[id] = result
+            // Пока грузились, ответы могли свернуть — не раскрывать их снова.
+            if (replies.containsKey(id)) replies[id] = result
         }
     }
 
     companion object {
         /** Готовые комментарии — для превью и скриншотов. */
-        fun preview(scope: CoroutineScope, repo: Repository, items: List<Comment>, count: Int) =
-            CommentsModel(scope, repo, "").apply {
+        fun preview(scope: CoroutineScope, items: List<Comment>, count: Int) =
+            CommentsModel(scope) { CommentsPage(emptyList(), null, -1, false) }.apply {
                 started = true
                 this.items = items
                 this.count = count
@@ -148,7 +185,7 @@ fun CommentsPreview(model: CommentsModel?, onOpen: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .padding(start = 12.dp, end = 12.dp, bottom = 16.dp)
             .background(colors.chip, RoundedCornerShape(12.dp))
             .bouncyClickable(pressedScale = 0.99f, onClick = onOpen)
             .padding(12.dp)
@@ -189,8 +226,10 @@ fun CommentsPanel(model: CommentsModel, onClose: () -> Unit, modifier: Modifier 
             last >= list.layoutInfo.totalItemsCount - 5
         }
     }
-    LaunchedEffect(nearEnd, model.items.size) { if (nearEnd) model.more() }
-    Column(modifier.fillMaxSize().background(colors.background)) {
+    // Ключ — и «грузится»: страница из одних повторов не меняет размер списка, и подгрузка на ней останавливалась.
+    LaunchedEffect(nearEnd, model.loading) { if (nearEnd) model.more() }
+    // pointerInput — чтобы касания мимо комментариев (заголовок, поля) не проходили к описанию и похожим под панелью.
+    Column(modifier.fillMaxSize().background(colors.background).pointerInput(Unit) {}) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(tr("Комментарии", "Comments"), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
             if (model.count >= 0) {
@@ -201,30 +240,39 @@ fun CommentsPanel(model: CommentsModel, onClose: () -> Unit, modifier: Modifier 
             BarIcon(TubeIcons.Close, tr("Закрыть", "Close"), onClose)
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(commentDivider()))
-        LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp + WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding())) {
             when {
                 model.disabled -> item { Message(tr("Комментарии отключены", "Comments are turned off"), null, null, null) }
                 model.items.isEmpty() && model.loading -> items(4) { CommentSkeleton() }
                 model.items.isEmpty() && model.error != null -> item {
-                    Message(tr("Не удалось загрузить", "Couldn't load"), model.error, tr("Повторить", "Retry"), model::retry)
+                    Message(tr("Не удалось загрузить", "Couldn't load"), Format.error(model.error, lang), tr("Повторить", "Retry"), model::retry)
                 }
                 model.items.isEmpty() -> item { Message(tr("Комментариев пока нет", "No comments yet"), null, null, null) }
                 else -> {
                     model.items.forEachIndexed { index, comment ->
-                        item(key = comment.id) {
+                        val shown = model.replies[comment.id]
+                        item(key = comment.id, contentType = "comment") {
                             Column(Modifier.animateItem(fadeInSpec = itemFadeIn(), placementSpec = Anim.move(), fadeOutSpec = itemFadeOut())) {
-                                CommentRow(comment, reply = false, onReplies = { model.toggleReplies(comment) }, repliesShown = model.replies.containsKey(comment.id), repliesLoading = model.repliesLoading[comment.id] == true, divider = index > 0)
+                                CommentRow(
+                                    comment, reply = false, onReplies = { model.toggleReplies(comment) },
+                                    repliesShown = shown != null, repliesLoading = shown?.loading == true && shown.items.isEmpty(), divider = index > 0,
+                                )
                             }
                         }
-                        model.replies[comment.id]?.forEach { reply ->
-                            item(key = comment.id + "/" + reply.id) {
+                        shown?.items?.forEach { reply ->
+                            item(key = comment.id + "/" + reply.id, contentType = "reply") {
                                 Box(Modifier.animateItem(fadeInSpec = itemFadeIn(), placementSpec = Anim.move(), fadeOutSpec = itemFadeOut())) {
                                     CommentRow(reply, reply = true, onReplies = {}, repliesShown = false, repliesLoading = false)
                                 }
                             }
                         }
+                        if (shown != null && (shown.failed || shown.items.isNotEmpty() && shown.next != null)) {
+                            item(key = comment.id + "/more", contentType = "more") { MoreReplies(shown) { model.moreReplies(comment) } }
+                        }
                     }
-                    if (model.loading) item { Loading(Modifier.padding(16.dp)) }
+                    if (model.loading) item(key = "loading") { Loading(Modifier.padding(16.dp)) }
+                    // Сорвалась следующая страница: раньше список молча обрывался.
+                    if (model.error != null) item(key = "failed") { RetryLine(model::retry, Modifier.padding(horizontal = 16.dp)) }
                 }
             }
         }
@@ -249,11 +297,11 @@ private fun commentDivider(): Color {
 private fun CommentRow(comment: Comment, reply: Boolean, onReplies: () -> Unit, repliesShown: Boolean, repliesLoading: Boolean, divider: Boolean = false) {
     val colors = TubeTheme.colors
     val lang = LocalLanguage.current
-    var expanded by remember { mutableStateOf(false) }
+    // Раскрытый комментарий остаётся раскрытым, когда уходит за край и возвращается.
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var overflows by remember { mutableStateOf(false) }
     val accent = colors.accent
-    val text = remember(comment.text, comment.html) {
-        if (comment.html) AnnotatedString.fromHtml(comment.text, linkStyles = TextLinkStyles(SpanStyle(color = accent))) else AnnotatedString(comment.text)
-    }
+    val text = richText(comment.text, comment.html)
     Column(Modifier.fillMaxWidth()) {
         if (!reply && divider) Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(commentDivider()))
         Row(
@@ -298,8 +346,15 @@ private fun CommentRow(comment: Comment, reply: Boolean, onReplies: () -> Unit, 
                     color = colors.textPrimary,
                     maxLines = if (expanded) Int.MAX_VALUE else 4,
                     overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { if (!expanded) overflows = it.hasVisualOverflow },
                     modifier = Modifier.padding(top = 4.dp),
                 )
+                if (overflows) {
+                    Text(
+                        if (expanded) tr("Свернуть", "Show less") else tr("Читать дальше", "Read more"),
+                        style = MaterialTheme.typography.labelLarge, color = colors.textSecondary, modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
                 Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(TubeIcons.ThumbUp, null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
                     if (comment.likes > 0) Text(comment.likesText ?: Format.compact(comment.likes.toLong(), lang), style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
@@ -329,6 +384,30 @@ private fun CommentRow(comment: Comment, reply: Boolean, onReplies: () -> Unit, 
                 }
             }
         }
+    }
+}
+
+/** Ответы: «Ещё ответы», загрузка или «Повторить» — под последним загруженным. */
+@Composable
+private fun MoreReplies(replies: Replies, onMore: () -> Unit) {
+    Box(Modifier.fillMaxWidth().padding(start = 54.dp, end = 16.dp).height(48.dp), contentAlignment = Alignment.CenterStart) {
+        when {
+            replies.loading -> Text(tr("Загрузка…", "Loading…"), style = MaterialTheme.typography.labelLarge, color = TubeTheme.colors.textSecondary)
+            replies.failed -> RetryLine(onMore)
+            else -> Text(
+                tr("Ещё ответы", "More replies"), style = MaterialTheme.typography.labelLarge, color = TubeTheme.colors.accent,
+                modifier = Modifier.bouncyClickable(pressedScale = 0.95f, onClick = onMore).padding(vertical = 12.dp),
+            )
+        }
+    }
+}
+
+/** «Не загрузилось · Повторить» одной строкой. */
+@Composable
+private fun RetryLine(onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(tr("Не загрузилось", "Couldn't load"), style = MaterialTheme.typography.bodyMedium, color = TubeTheme.colors.textSecondary)
+        TextAction(tr("Повторить", "Retry"), onRetry)
     }
 }
 

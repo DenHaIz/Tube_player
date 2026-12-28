@@ -58,6 +58,10 @@ class LocaleNetworkTest {
             val video = repo.video(channel.first().url)
             println("LOC video: ${video.item.title} | related ${video.related.filterIsInstance<VideoItem>().take(3).map { it.title }}")
             check("video", listOf(video.item.title))
+            // «82 миллиона просмотров» — не 82 (у похожих на MrBeast тысячи и миллионы).
+            val related = video.related.filterIsInstance<VideoItem>().filterNot { it.live }.map { it.views }
+            println("LOC related views: $related")
+            assertTrue("related views: $related", related.count { it >= 10_000 } * 4 >= related.size * 3)
             // Потоки есть — плеер получил ответ (а не «подтвердите, что вы не бот»).
             assertTrue("streams", video.info?.audioStreams?.isNotEmpty() == true)
 

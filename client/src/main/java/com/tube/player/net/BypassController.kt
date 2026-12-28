@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -70,6 +71,13 @@ class BypassController(
     /** Обход включён в настройках; меняется только под [lock] — запуск не обгоняет выключение. */
     @Volatile private var enabled = false
     private var liveness: Job? = null
+
+    /**
+     * Дополнить состояние, только если всё ещё работает byedpi на [port]. Одной операцией: сторож и проверка приложения
+     * пишут из разных потоков, а «прочитал — записал» затирало чужой итог или возвращало «работает» уже после «Выкл».
+     */
+    private fun updateRunning(port: Int, change: (BypassStatus.Running) -> BypassStatus.Running) =
+        _status.update { if (it is BypassStatus.Running && it.port == port) change(it) else it }
 
     /** Сбои в живом трафике (оборванные соединения к YouTube, застрявшее видео) — будят сторожа сразу. */
     private val trouble = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
@@ -246,7 +254,7 @@ class BypassController(
                 proxyPort = endpoint.port,
                 currentId = strategy.id,
                 onStatus = { check ->
-                    (_status.value as? BypassStatus.Running)?.takeIf { it.port == endpoint.port }?.let { _status.value = it.copy(check = check) }
+                    updateRunning(endpoint.port) { it.copy(check = check) }
                 },
                 // Плеер открывают ради видео — проверяем сразу, а не через 15 с, как в VPN.
                 firstCheckMs = 3_000,
@@ -267,6 +275,13 @@ class BypassController(
     /** Приложение без дела: ни одного видимого экрана и ничего не играет (задаёт AppContainer). */
     @Volatile var idle: () -> Boolean = { false }
 
+    private val shown = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    /** Приложение снова на экране — отложенная проверка связи идёт сразу. */
+    fun wake() {
+        shown.trySend(Unit)
+    }
+
     /** Порт работающего byedpi для ProxySelector; null — соединения напрямую. */
     val port: Int? get() = proxy.port
 
@@ -282,7 +297,7 @@ class BypassController(
         val client = httpClient ?: return
         while (true) {
             // Без дела (свёрнуто, ничего не играет) — не проверять: сеть и батарея ТВ-приставки дороже.
-            while (idle()) kotlinx.coroutines.delay(60_000L)
+            while (idle()) kotlinx.coroutines.withTimeoutOrNull(60_000L) { shown.receive() }
             val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
                     client().newCall(okhttp3.Request.Builder().url("https://www.youtube.com/generate_204").build()).execute().use { it.code in 200..399 }
@@ -290,7 +305,7 @@ class BypassController(
             }
             val running = _status.value as? BypassStatus.Running ?: return
             if (running.port != port) return
-            _status.value = running.copy(appOk = result.getOrDefault(false), appError = result.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName })
+            updateRunning(port) { it.copy(appOk = result.getOrDefault(false), appError = result.exceptionOrNull()?.let { e -> e.message ?: e.javaClass.simpleName }) }
             if (!result.getOrDefault(false)) reportTrouble()
             kotlinx.coroutines.delay(if (result.getOrDefault(false)) 10 * 60_000L else 30_000L)
         }
@@ -371,7 +386,7 @@ class BypassController(
     fun unpin(check: Boolean = true) {
         pinnedKey = null
         synchronized(switches) { switches.clear() }
-        (_status.value as? BypassStatus.Running)?.let { _status.value = it.copy(pinned = false) }
+        _status.update { if (it is BypassStatus.Running) it.copy(pinned = false) else it }
         if (check) checkNow.tryEmit(Unit)
     }
 

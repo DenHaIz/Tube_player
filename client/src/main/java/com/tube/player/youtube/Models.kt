@@ -1,5 +1,6 @@
 package com.tube.player.youtube
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.schabi.newpipe.extractor.Image
 import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.Page
@@ -85,6 +86,50 @@ fun videoId(url: String): String? {
         Regex("""/(?:shorts|live|embed)/([A-Za-z0-9_-]{11})"""),
     )
     return patterns.firstNotNullOfOrNull { it.find(url)?.groupValues?.get(1) }
+}
+
+/** Что открывает ссылка YouTube. */
+sealed interface YoutubeLink {
+    data class Video(val id: String) : YoutubeLink
+    data class Channel(val url: String) : YoutubeLink
+    data class Playlist(val url: String) : YoutubeLink
+    data class Search(val query: String) : YoutubeLink
+    /** youtube.com без адреса внутри или раздел, которого в плеере нет (/feed/…) — просто открыть приложение. */
+    data object Home : YoutubeLink
+}
+
+/** Разбор ссылки из другого приложения; null — не YouTube. Видео важнее плейлиста: `youtu.be/ID?list=…` — это видео. */
+fun youtubeLink(text: String): YoutubeLink? {
+    val url = text.trim().toHttpUrlOrNull() ?: return null
+    val host = url.host.removePrefix("www.").removePrefix("m.").removePrefix("music.")
+    if (host != "youtube.com" && host != "youtu.be") return null
+    // Свой адрес с https: дальше в сеть уходит только он, а не то, что прислало чужое приложение.
+    videoId(url.toString())?.let { return YoutubeLink.Video(it) }
+    val first = url.pathSegments.firstOrNull().orEmpty()
+    val second = url.pathSegments.getOrNull(1).orEmpty()
+    return when {
+        host == "youtube.com" && first.startsWith("@") && first.length > 1 -> YoutubeLink.Channel("https://www.youtube.com/$first")
+        host == "youtube.com" && first in setOf("channel", "c", "user") && second.isNotEmpty() -> YoutubeLink.Channel("https://www.youtube.com/$first/$second")
+        !url.queryParameter("list").isNullOrEmpty() -> YoutubeLink.Playlist("https://www.youtube.com/playlist?list=" + url.queryParameter("list")!!.filter { it.isLetterOrDigit() || it == '-' || it == '_' })
+        first == "results" -> url.queryParameter("search_query")?.trim()?.takeIf { it.isNotEmpty() }?.let { YoutubeLink.Search(it) } ?: YoutubeLink.Home
+        else -> YoutubeLink.Home
+    }
+}
+
+/** Настоящий адрес ссылки из описания: `youtube.com/redirect?q=…` — обёртка YouTube над внешними ссылками. */
+fun unwrapLink(url: String): String {
+    val parsed = url.toHttpUrlOrNull() ?: return url
+    if (parsed.host.removePrefix("www.") != "youtube.com" || parsed.encodedPath != "/redirect") return url
+    return parsed.queryParameter("q")?.takeIf { it.startsWith("https://") || it.startsWith("http://") } ?: url
+}
+
+/** Таймкод ссылки в секундах (`t=83`, `t=83s`, `t=1h2m3s`); нет — null. */
+fun linkSeconds(url: String): Int? {
+    val t = url.toHttpUrlOrNull()?.let { it.queryParameter("t") ?: it.queryParameter("start") }?.lowercase() ?: return null
+    t.toIntOrNull()?.let { return it.coerceAtLeast(0) }
+    val m = Regex("""(?:(\d{1,3})h)?(?:(\d{1,4})m)?(?:(\d{1,6})s)?""").matchEntire(t)?.groupValues ?: return null
+    if (m.drop(1).all { it.isEmpty() }) return null
+    return (m[1].toIntOrNull() ?: 0) * 3600 + (m[2].toIntOrNull() ?: 0) * 60 + (m[3].toIntOrNull() ?: 0)
 }
 
 fun watchUrl(id: String) = "https://www.youtube.com/watch?v=$id"

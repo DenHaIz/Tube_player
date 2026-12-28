@@ -53,10 +53,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.fromHtml
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
@@ -116,7 +112,11 @@ fun VideoScreen(
     visible: Boolean = true,
 ) {
     // Панель комментариев выезжает под плеером; «назад» сначала закрывает её.
-    var commentsOpen by remember { mutableStateOf(startWithComments) }
+    // Другое видео — панель закрыта, описание и похожие — с начала.
+    val videoKey = state.item?.id
+    var commentsOpen by remember(videoKey) { mutableStateOf(startWithComments) }
+    val infoList = remember(videoKey) { androidx.compose.foundation.lazy.LazyListState() }
+    val relatedList = remember(videoKey) { androidx.compose.foundation.lazy.LazyListState() }
     androidx.activity.compose.BackHandler(enabled = commentsOpen) { commentsOpen = false }
     val withComments = remember(actions) {
         VideoActions(
@@ -165,6 +165,8 @@ fun VideoScreen(
         // Планшет боком: плеер и похожие рядом. Телефон боком (низкий экран) — плеер на весь экран.
         val wide = maxWidth >= WideMin && maxHeight >= 480.dp && landscape
         val twoColumns = maxWidth >= 600.dp
+        // Телефон просто повёрнут боком — плеер тоже во весь экран: кнопки, жесты и щипок — как по кнопке «во весь экран».
+        val immersive = fullscreen || (landscape && !wide)
         val height = constraints.maxHeight.toFloat()
         val threshold = with(density) { 96.dp.toPx() }
         val fling = with(density) { 900.dp.toPx() }
@@ -172,11 +174,13 @@ fun VideoScreen(
             if (!settling) {
                 scope.launch {
                     settling = true
-                    val down = total > threshold || (velocity > fling && total > threshold / 4)
+                    // Во весь экран — четверть высоты или резкий и заметный смах: случайное движение не выбрасывает из режима.
+                    val far = if (immersive) maxOf(threshold, height * 0.25f) else threshold
+                    val down = total > far || (velocity > fling && total > if (immersive) far / 2 else threshold / 4)
                     val up = total < -threshold || (velocity < -fling && total < -threshold / 4)
                     when {
-                        fullscreen && down -> actions.onFullscreen(false)
-                        !fullscreen && down -> {
+                        immersive && down -> actions.onFullscreen(false)
+                        !immersive && down -> {
                             // Продолжает движение пальца (с его скоростью) вниз и становится мини-плеером.
                             // Мини-плеер появляется, пока страница ещё доезжает (на ~60% пути), а не после того, как
                             // пружина успокоится у самого края, — иначе между ними была пустая секунда.
@@ -194,7 +198,7 @@ fun VideoScreen(
                             }
                             if (!minimized) actions.onMinimize()
                         }
-                        !fullscreen && up -> actions.onFullscreen(true)
+                        !immersive && up -> actions.onFullscreen(true)
                         else -> androidx.compose.animation.core.animate(
                             offset, 0f, initialVelocity = velocity,
                             animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 500f),
@@ -212,8 +216,8 @@ fun VideoScreen(
         val sizeStable = lastSize == sizeKey
         androidx.compose.runtime.SideEffect { lastSize = sizeKey }
         val slot = PlayerSlot(
-            player, state, settings, fullscreen, actions,
-            onSwipe = { dy -> if (!fullscreen && !settling) offset = dy.coerceAtLeast(0f) },
+            player, state, settings, immersive, actions,
+            onSwipe = { dy -> if (!immersive && !settling) offset = dy.coerceAtLeast(0f) },
             onSwipeEnd = swipeEnd,
             // Телевизор: видео на SurfaceView — без анимации границ (поверхность меняла бы размер каждый кадр).
             animate = sizeStable && landscape && !tv,
@@ -223,7 +227,7 @@ fun VideoScreen(
             val lookahead = this
             val playerBox: @Composable (Modifier) -> Unit = { m -> movable(m, slot, lookahead) }
             when {
-                fullscreen || (landscape && !wide) -> playerBox(Modifier.fillMaxSize())
+                immersive -> playerBox(Modifier.fillMaxSize())
                 wide -> Row(
                     Modifier
                         .fillMaxSize()
@@ -240,6 +244,7 @@ fun VideoScreen(
                         }
                         LazyColumn(
                             Modifier.weight(1f).fillMaxWidth().fadeInOnAppear(),
+                            state = infoList,
                             contentPadding = PaddingValues(start = 4.dp, end = 4.dp, bottom = 24.dp),
                         ) {
                             info(state, subscribed, withComments, liked, disliked, comments, tv)
@@ -248,6 +253,7 @@ fun VideoScreen(
                     Box(Modifier.weight(0.36f).fillMaxHeight().fadeInOnAppear()) {
                         LazyColumn(
                             Modifier.fillMaxSize(),
+                            state = relatedList,
                             contentPadding = PaddingValues(start = 0.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
                         ) {
                             related(state, hideShorts, actions, compact = true)
@@ -262,6 +268,7 @@ fun VideoScreen(
                     Box(Modifier.fillMaxSize().fadeInOnAppear()) {
                         LazyColumn(
                             Modifier.fillMaxSize(),
+                            state = infoList,
                             contentPadding = PaddingValues(bottom = 24.dp + WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()),
                         ) {
                             info(state, subscribed, withComments, liked, disliked, comments, tv)
@@ -384,8 +391,12 @@ private fun LazyListScope.info(state: PlaybackState, subscribed: Boolean, action
                 val colors = TubeTheme.colors
                 val likeTint by animateColorAsState(if (liked) colors.accent else colors.textPrimary, Anim.fade(), label = "like")
                 val likePop = remember { androidx.compose.animation.core.Animatable(1f) }
-                androidx.compose.runtime.LaunchedEffect(liked) {
-                    if (liked) {
+                // Подпрыгивает только от нажатия — не при открытии уже понравившегося видео и не при прокрутке.
+                val wasLiked = remember(item.id) { booleanArrayOf(liked) }
+                androidx.compose.runtime.LaunchedEffect(item.id, liked) {
+                    val pressed = liked && !wasLiked[0]
+                    wasLiked[0] = liked
+                    if (pressed) {
                         likePop.animateTo(1.3f, androidx.compose.animation.core.tween(110))
                         likePop.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.45f, stiffness = 600f))
                     }
@@ -418,7 +429,7 @@ private fun LazyListScope.info(state: PlaybackState, subscribed: Boolean, action
                     }
                 }
             }
-            item { ActionPill(TubeIcons.Comment, tr("Комментарии", "Comments"), actions.onComments) }
+            if (!item.live) item { ActionPill(TubeIcons.Comment, tr("Комментарии", "Comments"), actions.onComments) }
             // Телевизор: «поделиться» и плавающее окно там не нужны.
             if (!tv) item { ActionPill(TubeIcons.Share, tr("Поделиться", "Share"), actions.onShare) }
             item { ActionPill(TubeIcons.Headphones, tr("Фон", "Background"), actions.onBackground) }
@@ -492,14 +503,11 @@ private val ActionText = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, li
 /** Описание как в YouTube: серая карточка, сверху просмотры и дата, по нажатию — целиком с главами. */
 @Composable
 private fun Description(details: com.tube.player.youtube.VideoDetails, onSeek: (Long) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
+    // У каждого видео — своё: раскрытое описание не переходит к следующему и не сворачивается при прокрутке.
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable(details.item.id) { mutableStateOf(false) }
     val colors = TubeTheme.colors
     val accent = colors.accent
-    val lang = LocalLanguage.current
-    val annotated = remember(details.description, details.descriptionHtml) {
-        if (details.descriptionHtml) AnnotatedString.fromHtml(details.description, linkStyles = TextLinkStyles(SpanStyle(color = accent)))
-        else AnnotatedString(details.description)
-    }
+    val annotated = richText(details.description, details.descriptionHtml)
     Column(
         Modifier
             .fillMaxWidth()
@@ -509,12 +517,7 @@ private fun Description(details: com.tube.player.youtube.VideoDetails, onSeek: (
             .animateContentSize(Anim.move())
             .padding(12.dp),
     ) {
-        Text(
-            Format.meta(Format.views(details.item.views, lang), Format.uploaded(details.item, lang)),
-            style = ActionText.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.textPrimary,
-        )
-        Spacer(Modifier.height(4.dp))
+        // Просмотры и дата — уже под названием, здесь их не повторяем.
         Text(
             annotated,
             style = MaterialTheme.typography.bodyMedium,
@@ -543,7 +546,8 @@ private fun Description(details: com.tube.player.youtube.VideoDetails, onSeek: (
 }
 
 private fun LazyListScope.related(state: PlaybackState, hideShorts: Boolean, actions: VideoActions, padded: Boolean = false, compact: Boolean = false, columns: Int = 1) {
-    val related = state.details?.related.orEmpty().filter { !hideShorts || it !is VideoItem || !it.short }
+    // Без повторов: адрес — ключ строки, повтор уронил бы страницу.
+    val related = state.details?.related.orEmpty().distinctBy { it.url }.filter { !hideShorts || it !is VideoItem || !it.short }
     if (related.isEmpty()) return
     if (columns > 1) {
         val rows = related.chunked(columns)

@@ -104,24 +104,34 @@ class AppContainer(context: Context) {
         )
     }
 
-    /** Запуск обхода; смена порта byedpi сбрасывает пул соединений — новые пойдут через новый прокси. */
     /** Видимых экранов приложения сейчас (считает PlayerApp). */
     @Volatile var startedActivities = 0
+        set(value) {
+            val shown = field == 0 && value > 0
+            field = value
+            // Обход поднимается раньше первого экрана: проверка связи, отложенная «без дела», идёт сразу, а не через минуту.
+            if (shown) bypass.wake()
+        }
 
     private var recoverJob: kotlinx.coroutines.Job? = null
+
+    private val _revived = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    /** Связь, похоже, вернулась (новая сеть, новая стратегия, проверка прошла) — списки с ошибкой пробуют снова. */
+    val revived: kotlinx.coroutines.flow.SharedFlow<Unit> = _revived
 
     /** Через [delayMs] (связь успевает подняться) — перезапустить видео, если оно с ошибкой или застряло. */
     @Synchronized
     private fun recoverPlayback(delayMs: Long) {
-        // Плеер не создан — нечего перезапускать (и создавать его ради этого не нужно).
-        if (!playbackLazy.isInitialized()) return
         recoverJob?.cancel()
         recoverJob = scope.launch(kotlinx.coroutines.Dispatchers.Main) {
             kotlinx.coroutines.delay(delayMs)
-            playback.recover()
+            _revived.tryEmit(Unit)
+            // Плеер не создан — нечего перезапускать (и создавать его ради этого не нужно).
+            if (playbackLazy.isInitialized()) playback.recover(visible = startedActivities > 0)
         }
     }
 
+    /** Запуск обхода; смена порта byedpi сбрасывает пул соединений — новые пойдут через новый прокси. */
     fun start() {
         bypass.httpClient = { http }
         // Плеер не создаётся ради проверки (ExoPlayer — только на главном потоке): не создан — значит, не играет.
@@ -139,8 +149,15 @@ class AppContainer(context: Context) {
             network.current.map { it?.key }.distinctUntilChanged().drop(1).collect { key ->
                 if (key != null) {
                     http.connectionPool.evictAll()
+                    com.tube.byedpi.LocalDns.shared().networkChanged()
+                    if (playbackLazy.isInitialized()) mainScope.launch { playback.networkChanged() }
                     recoverPlayback(RECOVER_AFTER_NETWORK_MS)
                 }
+            }
+        }
+        scope.launch {
+            bypass.status.map { (it as? com.tube.player.net.BypassStatus.Running)?.appOk == true }.distinctUntilChanged().drop(1).collect { ok ->
+                if (ok) _revived.tryEmit(Unit)
             }
         }
         scope.launch {

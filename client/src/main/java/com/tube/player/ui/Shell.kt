@@ -36,7 +36,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -108,6 +112,10 @@ class ShellActions(
     val playerBounds: (android.graphics.Rect) -> Unit = {},
 )
 
+/** Системные панели и вырез без клавиатуры: она открывается поверх нижней панели, а не поднимает её (как в YouTube). */
+private val barInsets: WindowInsets
+    @Composable get() = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+
 private val TopBarHeight = 56.dp
 private val BottomBarHeight = 56.dp
 private val MiniHeight = 62.dp
@@ -144,11 +152,19 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
     val disliked by vm.disliked.collectAsStateWithLifecycle()
     val bypass by vm.bypassStatus.collectAsStateWithLifecycle()
     val update by vm.update.collectAsStateWithLifecycle()
+    val tvDevice = LocalTv.current
     val route = vm.stack.lastOrNull()
     val login = route == Route.Login
     val searching = route == Route.Search
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val softKeyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    // Запрос отправлен — клавиатура закрывала бы результаты. На ТВ фокус остаётся: он нужен пульту.
+    val hideKeyboard = {
+        softKeyboard?.hide()
+        if (!tvDevice) focusManager.clearFocus()
+    }
     val hasMini = state.item != null && !vm.playerExpanded
-    val tv = LocalTv.current
+    val tv = tvDevice
     val videoOpen = vm.playerExpanded && state.item != null
 
     BackHandler(enabled = vm.canGoBack && sheet == Sheet.None) {
@@ -206,7 +222,8 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
             androidx.compose.runtime.SideEffect { lastRail = rail }
             // Верхняя панель боком — только на вложенных экранах (поиск, канал): там «назад» и поле поиска.
             val topBar = !login && (!rail || route != null)
-            val insets = WindowInsets.safeDrawing.asPaddingValues()
+            val insets = barInsets.asPaddingValues()
+            val keyboard = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
             val dir = LocalLayoutDirection.current
             // Телевизор: поля от краёв (overscan) — слева и сверху/снизу; справа боковая панель.
             val tvH = if (tv && !login) TvSafe.Horizontal else 0.dp
@@ -219,7 +236,11 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
                     topBar -> TopBarHeight
                     else -> 8.dp
                 },
-                bottom = insets.calculateBottomPadding() + tvV + (if (rail) 0.dp else BottomBarHeight) + (if (hasMini) MiniHeight + (if (maxWidth >= 600.dp) MiniCardExtra else 0.dp) else 0.dp) + 8.dp,
+                // Клавиатура закрывает нижнюю панель собой, поэтому отступ — больший из двух, а не сумма.
+                bottom = maxOf(
+                    keyboard,
+                    insets.calculateBottomPadding() + (if (rail) 0.dp else BottomBarHeight) + (if (hasMini) MiniHeight + (if (maxWidth >= 600.dp) MiniCardExtra else 0.dp) else 0.dp),
+                ) + tvV + 8.dp,
             )
             val key: Any = route ?: vm.tab
             val tabStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
@@ -284,7 +305,7 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
                         Tab.Library -> LibraryScreen(history, vm::open, { container.library.removeHistory(it) }, { container.library.clearHistory() }, padding, liked)
                         Route.Search -> SearchScreen(
                             vm.query, vm.searchFilter, vm.searchFeed?.state, vm.suggestions, searches,
-                            onSearch = { vm.submitSearch(it) }, onRemoveHistory = { container.library.removeSearch(it) },
+                            onSearch = { hideKeyboard(); vm.submitSearch(it) }, onRemoveHistory = { container.library.removeSearch(it) },
                             onFilter = vm::setFilter, onOpen = vm::open,
                             onMore = { vm.searchFeed?.loadMore() }, onRetry = { vm.searchFeed?.refresh() },
                             padding = padding, hideShorts = hideShorts,
@@ -294,7 +315,7 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
                             LaunchedEffect(target.url) { model.feed.ensure() }
                             ChannelScreen(
                                 target.name, model.header, model.banner, model.feed.state,
-                                subscribed = subscriptions.any { com.tube.player.data.Library.sameChannel(it.channel.url, target.url) },
+                                subscribed = subscriptions.any { com.tube.player.data.Library.sameChannel(it.channel.url, model.header?.url ?: target.url) },
                                 onSubscribe = vm::toggleSubscription, onOpen = vm::open, onMore = { model.feed.loadMore() }, onRetry = { model.feed.refresh() },
                                 padding = padding, hideShorts = hideShorts,
                                 sort = model.sort, range = model.range,
@@ -330,8 +351,9 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
                     searching = searching,
                     query = vm.query,
                     onQuery = vm::onQueryChange,
-                    onSubmit = { vm.submitSearch() },
-                    onOpenSearch = { vm.push(Route.Search) },
+                    onSubmit = { hideKeyboard(); vm.submitSearch() },
+                    wantsField = { vm.searchFieldWanted.also { vm.searchFieldWanted = false } },
+                    onOpenSearch = { vm.openSearch() },
                     onBack = { vm.back() },
                     bypass = bypass,
                     onBypass = { sheet = Sheet.Bypass },
@@ -349,7 +371,7 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
                 ) {
                     NavRail(
                         vm, railChanged, bypass, account,
-                        onSearch = { vm.push(Route.Search) },
+                        onSearch = { vm.openSearch() },
                         onBypass = { sheet = Sheet.Bypass },
                         onSettings = { settingsOpen = true },
                         tv = tv,
@@ -391,6 +413,18 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
                         onPlayerBounds = actions.playerBounds,
                     )
                 }
+                val linkContext = androidx.compose.ui.platform.LocalContext.current
+                val noBrowser = tr("Нечем открыть ссылку", "No app can open this link")
+                val openLink: (String) -> Unit = remember(vm, linkContext, noBrowser) {
+                    { url ->
+                        vm.openTextLink(url)?.let { external ->
+                            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(external))
+                            runCatching { linkContext.startActivity(intent) }
+                                .onFailure { android.widget.Toast.makeText(linkContext, noBrowser, android.widget.Toast.LENGTH_SHORT).show() }
+                        }
+                    }
+                }
+                androidx.compose.runtime.CompositionLocalProvider(LocalOpenLink provides openLink) {
                 VideoScreen(
                     playback.player, state, settings, subscribed, fullscreen,
                     videoActions,
@@ -405,6 +439,7 @@ fun PlayerShell(vm: MainViewModel, actions: ShellActions, pip: Boolean, fullscre
                     visible = vm.playerExpanded,
                     disliked = state.item?.id?.let { it in disliked } == true,
                 )
+                }
             }
 
             val close = { sheet = Sheet.None }
@@ -603,6 +638,7 @@ private fun TopBar(
     query: String,
     onQuery: (String) -> Unit,
     onSubmit: () -> Unit,
+    wantsField: () -> Boolean,
     onOpenSearch: () -> Unit,
     onBack: () -> Unit,
     bypass: BypassStatus,
@@ -615,7 +651,7 @@ private fun TopBar(
     Box(
         Modifier
             .fillMaxWidth()
-            .background(colors.background.copy(alpha = 0.97f))
+            .background(colors.background)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             // Боком справа — боковая панель: верхняя заканчивается у неё.
             .padding(end = if (rail) RailWidth else 0.dp)
@@ -658,7 +694,7 @@ private fun TopBar(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val focus = remember { FocusRequester() }
-                    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+                    LaunchedEffect(Unit) { if (wantsField()) runCatching { focus.requestFocus() } }
                     BasicTextField(
                         value = query,
                         onValueChange = onQuery,
@@ -735,8 +771,8 @@ private fun NavRail(
     Column(
         modifier
             .fillMaxHeight()
-            .background(TubeTheme.colors.background.copy(alpha = 0.97f))
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.End))
+            .background(TubeTheme.colors.background)
+            .windowInsetsPadding(barInsets.only(WindowInsetsSides.Vertical + WindowInsetsSides.End))
             .width(RailWidth)
             .padding(vertical = if (tv) 12.dp + TvSafe.Vertical else 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -898,9 +934,9 @@ private fun BottomArea(vm: MainViewModel, state: com.tube.player.player.Playback
             Modifier
                 .fillMaxWidth()
                 .padding(end = if (rail) RailWidth else 0.dp)
-                .background(colors.background.copy(alpha = 0.97f))
+                .background(colors.background)
                 .then(if (tv) Modifier.padding(start = TvSafe.Horizontal - 16.dp, bottom = TvSafe.Vertical) else Modifier)
-                .then(if (rail) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)) else Modifier),
+                .then(if (rail) Modifier.windowInsetsPadding(barInsets.only(WindowInsetsSides.Bottom)) else Modifier),
         ) {
             AnimatedVisibility(
                 hasMini,
@@ -943,7 +979,7 @@ private fun BottomArea(vm: MainViewModel, state: com.tube.player.player.Playback
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                        .windowInsetsPadding(barInsets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                         .height(BottomBarHeight),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

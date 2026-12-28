@@ -709,5 +709,5 @@ class ScreenshotTest {
 /** Комментарии для скриншота: модель без сети. */
 private object CommentsModelHolder {
     fun preview(app: PlayerApp, items: List<com.tube.player.youtube.Comment>) =
-        com.tube.player.ui.CommentsModel.preview(kotlinx.coroutines.MainScope(), app.container.repository, items, 1_250)
+        com.tube.player.ui.CommentsModel.preview(kotlinx.coroutines.MainScope(), items, 1_250)
 }

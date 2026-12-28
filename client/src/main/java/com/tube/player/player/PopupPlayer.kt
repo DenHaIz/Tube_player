@@ -145,14 +145,35 @@ class PopupPlayer(
         }
     }
 
+    /** Вернуть окно на экран целиком: после поворота прежнее место могло оказаться за краем. */
+    private fun keepOnScreen() {
+        params.width = params.width.coerceAtMost(screenWidth)
+        params.height = params.height.coerceAtMost(screenHeight / 2)
+        params.x = params.x.coerceIn(0, (screenWidth - params.width).coerceAtLeast(0))
+        params.y = params.y.coerceIn(0, (screenHeight - params.height).coerceAtLeast(0))
+        update()
+    }
+
+    private val rotation = object : android.content.ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+            // Размеры экрана в ресурсах обновляются вместе с событием — пересчёт следующим проходом.
+            root.post { if (shown) { keepOnScreen(); fitAspect() } }
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() = Unit
+    }
+
     fun show() {
         if (shown) return
+        keepOnScreen()
         // Окно проявляется плавно, когда в нём появился первый кадр, — без чёрной/белой вспышки и застывшей картинки.
         root.alpha = 0f
         root.scaleX = 0.6f
         root.scaleY = 0.6f
         runCatching { wm.addView(root, params) }.onFailure { return }
         shown = true
+        context.registerComponentCallbacks(rotation)
         texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(surface: android.graphics.SurfaceTexture, width: Int, height: Int) = Unit
             override fun onSurfaceTextureSizeChanged(surface: android.graphics.SurfaceTexture, width: Int, height: Int) = Unit
@@ -182,6 +203,7 @@ class PopupPlayer(
     fun hide() {
         if (!shown) return
         shown = false
+        context.unregisterComponentCallbacks(rotation)
         player.removeListener(listener)
         player.clearVideoTextureView(texture)
         root.removeCallbacks(hideControls)

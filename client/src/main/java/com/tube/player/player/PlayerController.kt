@@ -25,6 +25,7 @@ import com.tube.player.youtube.Repository
 import com.tube.player.youtube.VideoDetails
 import com.tube.player.youtube.VideoItem
 import com.tube.player.youtube.videoId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -118,6 +119,12 @@ class PlayerController(
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
     private var loadJob: Job? = null
+    /** SponsorBlock и дизлайки — отдельно от [loadJob]: их зависший запрос не должен мешать [recover]. */
+    private var extrasJob: Job? = null
+    /** Когда видео остановилось с ошибкой — старую ошибку [recover] в фоне не трогает. */
+    private var failedAt = 0L
+    /** После нового [prepare] вернуть качество, выбранное вручную (когда станут известны дорожки). */
+    private var restoreQuality = false
     private var tickJob: Job? = null
     private var controller: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
     private val ignoredSegments = mutableSetOf<String>()
@@ -134,7 +141,13 @@ class PlayerController(
 
     init {
         player.addListener(object : Player.Listener {
-            override fun onTracksChanged(tracks: Tracks) = updateTracks(tracks)
+            override fun onTracksChanged(tracks: Tracks) {
+                updateTracks(tracks)
+                if (restoreQuality && _state.value.qualities.isNotEmpty()) {
+                    restoreQuality = false
+                    _state.value.selectedHeight?.let { h -> setQuality(h.takeIf { it in _state.value.qualities }) }
+                }
+            }
 
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                 _state.update { it.copy(currentHeight = player.videoFormat?.height ?: it.currentHeight, currentFps = player.videoFormat?.frameRate?.toInt() ?: 0) }
@@ -169,6 +182,7 @@ class PlayerController(
         }
         savePosition()
         loadJob?.cancel()
+        extrasJob?.cancel()
         ignoredSegments.clear()
         retried = false
         reportedId = null
@@ -177,30 +191,43 @@ class PlayerController(
         _state.value = PlaybackState(item = item ?: id?.let { VideoItem(url, "") }, loading = true, speed = initialSpeed(), popup = _state.value.popup)
         connectSession()
         loadJob = scope.launch {
-            val details = runCatching { repo.video(url) }.getOrElse { e ->
+            val details = try {
+                repo.video(url)
+            } catch (e: CancellationException) {
+                throw e // уже открывают другое видео — его состояние не трогать
+            } catch (e: Exception) {
+                failedAt = android.os.SystemClock.elapsedRealtime()
                 _state.update { it.copy(loading = false, error = describe(e)) }
                 return@launch
             }
             prepare(details, startMs = library.position(details.item.id).takeIf { it > 10_000 } ?: 0)
             library.watched(details.item, durationMs = details.item.duration * 1000)
-            launch { loadExtras(details) }
+            loadExtrasLater(details)
         }
+    }
+
+    private fun loadExtrasLater(details: VideoDetails) {
+        extrasJob?.cancel()
+        extrasJob = scope.launch { loadExtras(details) }
     }
 
     /** Мало памяти — «Авто» не выше 1080p: 4K-буфер и декодер не помещаются (вручную выбрать можно). */
     private val lowMem = lowMemory(context)
     private fun autoCap(): Int = if (lowMem) minOf(qualityCap(), 1080) else qualityCap()
 
-    private fun prepare(details: VideoDetails, startMs: Long) {
+    /** [play] = false — подготовить, не включая звук: видео стояло на паузе. */
+    private fun prepare(details: VideoDetails, startMs: Long, play: Boolean = true) {
         val (source, kind) = runCatching { MediaSources.create(details, dataSource, autoCap()) }.getOrElse { e ->
             _state.update { it.copy(details = details, item = details.item, loading = false, error = describe(e)) }
             return
         }
         applyQualityCap()
-        player.setMediaSource(source, startMs)
+        restoreQuality = _state.value.selectedHeight != null
+        // Эфир — всегда с текущего момента: прошлая позиция могла уйти из окна трансляции.
+        player.setMediaSource(source, if (details.item.live) C.TIME_UNSET else startMs)
         player.setPlaybackSpeed(_state.value.speed)
         player.prepare()
-        player.play()
+        player.playWhenReady = play
         _state.update { it.copy(details = details, item = details.item, loading = false, error = null, kind = kind) }
         startTicker()
     }
@@ -301,6 +328,11 @@ class PlayerController(
         _state.update { it.copy(selectedHeight = height) }
     }
 
+    /** Сменилась сеть: «Авто» — с пределом для неё (Wi-Fi или мобильная); выбранное вручную не трогаем. */
+    fun networkChanged() {
+        if (_state.value.item != null && _state.value.selectedHeight == null) applyQualityCap()
+    }
+
     private fun applyQualityCap() {
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
@@ -318,6 +350,13 @@ class PlayerController(
     /** Ссылки googlevideo живут несколько часов: 403 — заново получить ссылки и продолжить с того же места. */
     private fun onError(error: PlaybackException) {
         val cause = error.cause
+        failedAt = android.os.SystemClock.elapsedRealtime()
+        // Эфир стоял на паузе дольше, чем хранит YouTube, — продолжить с текущего момента.
+        if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+            player.seekToDefaultPosition()
+            player.prepare()
+            return
+        }
         if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
@@ -325,16 +364,32 @@ class PlayerController(
             onNetworkTrouble()
         }
         val details = _state.value.details
-        if (!retried && details != null && cause is HttpDataSource.InvalidResponseCodeException && cause.responseCode in setOf(403, 410)) {
+        if (!retried && details != null && linksExpired(error)) {
             retried = true
-            val position = player.currentPosition
-            loadJob = scope.launch {
-                val fresh = runCatching { repo.video(details.item.url, fresh = true) }.getOrNull()
-                if (fresh != null) prepare(fresh, position) else _state.update { it.copy(error = describe(error)) }
-            }
+            refreshLinks(details, player.currentPosition, player.playWhenReady, describe(error))
             return
         }
         _state.update { it.copy(error = describe(error)) }
+    }
+
+    private fun linksExpired(error: PlaybackException?): Boolean =
+        (error?.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode in setOf(403, 410)
+
+    /** Новые ссылки того же видео и продолжение с [position]; не вышло — [message]. */
+    private fun refreshLinks(details: VideoDetails, position: Long, play: Boolean, message: String?) {
+        loadJob?.cancel()
+        _state.update { it.copy(loading = true) }
+        loadJob = scope.launch {
+            val fresh = try {
+                repo.video(details.item.url, fresh = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(loading = false, error = message ?: describe(e)) }
+                return@launch
+            }
+            prepare(fresh, position, play)
+        }
     }
 
     fun retry() {
@@ -343,7 +398,12 @@ class PlayerController(
         val position = player.currentPosition
         val details = _state.value.details
         if (details?.info != null && player.playerError != null) {
-            prepare(details, position)
+            // Ссылки протухли — со старыми «Повторить» получал бы тот же отказ каждый раз.
+            if (linksExpired(player.playerError)) refreshLinks(details, position, play = true, message = null)
+            else {
+                retried = false
+                prepare(details, position)
+            }
         } else {
             _state.value = PlaybackState(item = item, popup = _state.value.popup)
             open(item.url, item)
@@ -353,12 +413,15 @@ class PlayerController(
     /**
      * Связь вернулась другой дорогой (сменилась сеть или стратегия обхода): видео с ошибкой сети или застрявшее
      * на загрузке запускается заново с того же места — без нажатия «Повторить». Идущее и на паузе не трогается.
+     * [visible] — видео на экране: в фоне давняя ошибка не оживает, иначе звук включился бы сам через часы,
+     * когда телефон подключится к домашнему Wi-Fi.
      */
-    fun recover() {
+    fun recover(visible: Boolean = true) {
         val s = _state.value
         // Идёт загрузка или обновление просроченных ссылок (403) — оно само подготовит плеер.
         if (s.item == null || s.loading || loadJob?.isActive == true) return
-        val failed = player.playerError?.errorCode in NetworkErrors
+        val failed = player.playerError?.errorCode in NetworkErrors || (s.details == null && s.error != null)
+        if (failed && !visible && !s.popup && android.os.SystemClock.elapsedRealtime() - failedAt > BACKGROUND_RECOVER_MS) return
         // «Застряло» — ждёт данных, а в буфере почти ничего: при мягкой смене стратегии буфер есть, видео идёт дальше.
         val stuck = player.playbackState == Player.STATE_BUFFERING && player.playWhenReady &&
             player.bufferedPosition - player.currentPosition < 1_000
@@ -366,15 +429,18 @@ class PlayerController(
         retried = false
         val details = s.details
         if (details?.info != null) {
-            val position = if (s.item.live) C.TIME_UNSET else player.currentPosition
+            val play = player.playWhenReady
             _state.update { it.copy(error = null) }
-            prepare(details, position)
+            if (linksExpired(player.playerError)) refreshLinks(details, player.currentPosition, play, null)
+            else prepare(details, player.currentPosition, play)
         } else {
             retry()
         }
     }
 
     private companion object {
+        /** Ошибка в фоне старше этого сама не лечится. */
+        const val BACKGROUND_RECOVER_MS = 3 * 60_000L
         /** Столько посмотреть (или половину ролика), чтобы просмотр ушёл в историю аккаунта. */
         const val WATCHED_MS = 30_000L
         /** Ошибки связи: после смены сети или стратегии их стоит повторить (а «видео недоступно» — нет). */
@@ -397,6 +463,7 @@ class PlayerController(
     fun close() {
         savePosition()
         loadJob?.cancel()
+        extrasJob?.cancel()
         tickJob?.cancel()
         hidePopup()
         player.stop()

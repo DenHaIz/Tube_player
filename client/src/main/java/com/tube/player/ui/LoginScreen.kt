@@ -67,6 +67,20 @@ fun loginUrl(email: String?): String =
 @Composable
 fun LoginScreen(proxyPort: Int?, onDone: (Account) -> Unit, onClose: () -> Unit, email: String? = null, waiting: Boolean = false) {
     var loading by remember { mutableStateOf(true) }
+    // Системного WebView может не быть (удалён, отключён, обновляется) — тогда сообщение, а не падение.
+    val available = remember { runCatching { WebView.getCurrentWebViewPackage() != null && CookieManager.getInstance() != null }.getOrDefault(false) }
+    if (!available) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            Message(
+                tr("Вход недоступен", "Sign-in unavailable"),
+                tr("На устройстве нет Android System WebView — установите или включите его.", "Android System WebView is missing — install or enable it."),
+                tr("Закрыть", "Close"), onClose,
+            )
+        }
+        return
+    }
+    /** Номер окна: растёт, когда система убила процесс страницы (мало памяти), — окно создаётся заново. */
+    var attempt by remember { mutableStateOf(0) }
     val supported = remember { WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) }
     var proxyReady by remember { mutableStateOf(!supported) }
     val direct = Executor { it.run() }
@@ -112,7 +126,7 @@ fun LoginScreen(proxyPort: Int?, onDone: (Account) -> Unit, onClose: () -> Unit,
             Spacer(Modifier.size(44.dp))
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (proxyReady) {
+            if (proxyReady) androidx.compose.runtime.key(attempt) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { context ->
@@ -139,6 +153,13 @@ fun LoginScreen(proxyPort: Int?, onDone: (Account) -> Unit, onClose: () -> Unit,
                                     if (request.url.scheme == "https" || request.url.scheme == "http") {
                                         runCatching { view.context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, request.url).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
                                     }
+                                    return true
+                                }
+
+                                /** Без этого смерть процесса страницы закрывала бы и само приложение. */
+                                override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                                    loading = true
+                                    attempt++
                                     return true
                                 }
 
@@ -177,7 +198,7 @@ fun LoginScreen(proxyPort: Int?, onDone: (Account) -> Unit, onClose: () -> Unit,
                         }
                     },
                     onRelease = {
-                        it.clearCache(true)
+                        runCatching { it.clearCache(true) }
                         it.destroy()
                     },
                 )

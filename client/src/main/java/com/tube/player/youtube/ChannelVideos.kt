@@ -118,7 +118,8 @@ class ChannelListing(
     /** Трети месяцев периода в порядке показа; без начала — от первого видео канала, без конца — по сегодня. */
     private suspend fun planParts(newestFirst: Boolean) {
         val end = minOf(range.to ?: today, today)
-        val start = range.from ?: channelStart()
+        // Раньше запуска YouTube видео нет — не перебирать пустые десятилетия.
+        val start = range.from?.let { maxOf(it, YoutubeStart) } ?: channelStart()
         months(start, end, newestFirst).forEach { m ->
             val thirds = (0..2).map { Part(m, it) }.filter { it.last >= start && it.first <= end }
             parts += if (newestFirst) thirds.reversed() else thirds

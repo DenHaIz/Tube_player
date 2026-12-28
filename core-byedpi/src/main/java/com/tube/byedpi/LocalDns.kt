@@ -30,7 +30,8 @@ class LocalDns private constructor(private val socket: DatagramSocket) {
     /** Запросы byedpi — отдельно от фоновых обновлений, чтобы не стоять за ними в очереди. Очереди ограничены. */
     private val live = boundedPool(8, "tube-dns")
     private val background = boundedPool(3, "tube-dns-bg")
-    private val upstream = boundedPool(8, "tube-dns-up")
+    /** С запасом: недоступный сервер держит поток до 3 с, а рабочий запасной не должен стоять за ним в очереди. */
+    private val upstream = boundedPool(32, "tube-dns-up")
 
     private class Entry(val freshUntil: Long, val staleUntil: Long, val body: ByteArray)
 
@@ -39,12 +40,24 @@ class LocalDns private constructor(private val socket: DatagramSocket) {
     private val inflight = ConcurrentHashMap<String, CompletableFuture<ByteArray?>>()
     @Volatile private var preferred = 0
 
+    /**
+     * До этого времени DoH считается недоступным (не ответил ни один сервер): запросы сразу получают отказ, и имя
+     * ищет системный DNS. Иначе каждое новое имя держало единственный поток byedpi по 5–15 с, и в сетях, где
+     * закрыты 8.8.8.8 и 1.1.1.1, не работало вообще ничего. Проверка, не ожил ли DoH, — в фоне.
+     */
+    @Volatile private var downUntil = 0L
+
     init {
         thread(name = "tube-dns-listen", isDaemon = true) {
             val buffer = ByteArray(1500)
             while (!socket.isClosed) {
                 val packet = DatagramPacket(buffer, buffer.size)
-                runCatching { socket.receive(packet) }.onFailure { if (socket.isClosed) return@thread }
+                if (runCatching { socket.receive(packet) }.isFailure) {
+                    if (socket.isClosed) return@thread
+                    // Разовая ошибка сокета: разбирать нечего, и без паузы цикл крутился бы вхолостую.
+                    Thread.sleep(100)
+                    continue
+                }
                 val query = packet.data.copyOfRange(packet.offset, packet.offset + packet.length)
                 val from = packet.socketAddress
                 live.execute {
@@ -74,6 +87,10 @@ class LocalDns private constructor(private val socket: DatagramSocket) {
             entry != null && entry.staleUntil > now -> {
                 refreshLater(key, clean)
                 entry.body
+            }
+            downUntil > now -> {
+                refreshLater(key, clean)
+                null
             }
             else -> runCatching { fetchShared(key, clean).get(ANSWER_WAIT_MS, TimeUnit.MILLISECONDS) }.getOrNull()
         } ?: return null
@@ -146,6 +163,23 @@ class LocalDns private constructor(private val socket: DatagramSocket) {
      * берём первый ответ. Так запрос не ждёт последовательно таймауты всех четырёх серверов.
      */
     private fun fetch(query: ByteArray): ByteArray? {
+        val network = networks
+        return ask(query).also { answer ->
+            // Запрос, начатый ещё в прошлой сети (или без сети), о новой ничего не говорит.
+            if (answer != null) downUntil = 0L
+            else if (network == networks) downUntil = System.currentTimeMillis() + DOWN_MS
+        }
+    }
+
+    @Volatile private var networks = 0
+
+    /** Сеть сменилась — в новой DoH может быть доступен: снова спрашивать его сразу. */
+    fun networkChanged() {
+        networks++
+        downUntil = 0L
+    }
+
+    private fun ask(query: ByteArray): ByteArray? {
         val first = preferred
         val service = ExecutorCompletionService<Pair<Int, ByteArray>>(upstream)
         val started = System.currentTimeMillis()
@@ -202,7 +236,12 @@ class LocalDns private constructor(private val socket: DatagramSocket) {
             "https://1.1.1.1/dns-query",
             "https://8.8.4.4/dns-query",
             "https://1.0.0.1/dns-query",
+            // Запасные (OpenDNS, DNS.SB): в сетях, где закрыты адреса Google и Cloudflare. Проверены из РФ 28.12.2026;
+            // Quad9 принимает только HTTP/2, AdGuard из РФ не отвечает.
+            "https://208.67.222.222/dns-query",
+            "https://185.222.222.222/dns-query",
         )
+        private const val DOWN_MS = 15_000L
         private const val TIMEOUT_MS = 3000
         private const val FIRST_TRY_MS = 1200L
         /** Чуть меньше, чем ждёт tube_dns.c: ответ (или SERVFAIL) успевает дойти до byedpi. */

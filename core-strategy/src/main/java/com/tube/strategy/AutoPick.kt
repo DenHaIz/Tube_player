@@ -92,6 +92,9 @@ class AutoPick(
     @Volatile var isBackground: Boolean = false
         private set
 
+    /** Итоги сети, которые заменяет идущий подбор, — вернутся, если его остановят. */
+    @Volatile private var replaced: Map<String, StrategyScore>? = null
+
     /** Сеть, для которой идёт подбор. */
     @Volatile var pickKey: String? = null
         private set
@@ -149,7 +152,13 @@ class AutoPick(
         try {
             ranking = runExclusive(background, onWorking)
             return ranking
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Подбор остановлен на полпути: непроверенные стратегии возвращают прежние итоги — иначе «Стоп» сразу после
+            // «Подобрать» стирал всё, что известно о сети, и сторожу нечем было заменить сломавшуюся стратегию.
+            pickKey?.let { key -> replaced?.let { old -> results.update(key) { it.copy(scores = old + it.scores) } } }
+            throw e
         } finally {
+            replaced = null
             lastFinishedAt = System.currentTimeMillis()
             lastFoundWorking = ranking.any { it.works }
             // Белый список — проверка дешёвая (без перебора), повторяется часто: ограничения снимают без предупреждения.
@@ -183,6 +192,7 @@ class AutoPick(
             val videoHost = saved?.videoHost ?: tester.discoverVideoHost(candidates, blockUdp)
             val quick = plan.quick(videoHost)
             // Новый подбор заменяет старые результаты этой сети, выбор стратегии сохраняется.
+            replaced = saved?.scores
             results.update(key) { it.copy(testedAt = System.currentTimeMillis(), systemDns = systemDns, scores = emptyMap(), videoHost = videoHost) }
             log.value = listOf("network: $key", "system DNS resolves www.youtube.com: $systemDns", "video host: ${videoHost ?: "not found"}")
             var ranking = emptyList<StrategyScore>()

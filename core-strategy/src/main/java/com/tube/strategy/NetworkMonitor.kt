@@ -15,6 +15,9 @@ enum class NetworkKind { Wifi, Cellular, Other }
 
 private const val SETTLE_MS = 1_500L
 
+/** Ключ сети, когда приложение ходит через чужой VPN. */
+const val VPN_KEY = "vpn:"
+
 fun wifiKey(gateway: String?, dns: String) = "wifi:$gateway|$dns"
 
 /** Ключ Wi-Fi прошлых версий (DNS вперемешку, с IPv6) → нынешний: только IPv4 DNS по порядку. */
@@ -38,12 +41,22 @@ class NetworkMonitor(private val context: Context) {
     private val cm = context.getSystemService(ConnectivityManager::class.java)
     private val _current = MutableStateFlow(identify(cm.activeNetwork))
     val current: StateFlow<NetworkId?> = _current.asStateFlow()
+    /** До `init`: колбэки сети приходят в другом потоке сразу после регистрации и застали бы здесь null. */
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
 
     init {
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
+        // Основная сеть приложения, включая VPN: запрос выше сети VPN не показывает, и включение чужого VPN
+        // оставалось незамеченным — стратегии, «сработавшие» внутри VPN, записывались на сеть оператора.
+        runCatching {
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = refreshSoon()
+                override fun onLost(network: Network) = refreshSoon()
+            })
+        }
         runCatching {
             cm.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) = refreshSoon()
@@ -59,8 +72,6 @@ class NetworkMonitor(private val context: Context) {
         _current.value = identify(cm.activeNetwork)
     }
 
-    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
-
     /**
      * Сейчас и ещё раз через [SETTLE_MS]: при подключении Wi-Fi `onAvailable` приходит раньше, чем он становится
      * основной сетью, — без повтора ключ оставался мобильным, пока работал Wi-Fi.
@@ -75,6 +86,17 @@ class NetworkMonitor(private val context: Context) {
         val caps = cm.getNetworkCapabilities(network) ?: return null
         val lp = cm.getLinkProperties(network)
         return when {
+            // Чужой VPN: провайдер внутри него ничего не режет — у такой сети свои итоги, отдельно от Wi-Fi и оператора.
+            // Вид сети — по той, что под VPN (от него зависит предел качества).
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> NetworkId(
+                VPN_KEY,
+                when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetworkKind.Cellular
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkKind.Wifi
+                    else -> NetworkKind.Other
+                },
+                "VPN",
+            )
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> {
                 // Две SIM-карты — оператор той, через которую идут данные.
                 val tm = context.getSystemService(TelephonyManager::class.java).let { base ->

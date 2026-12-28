@@ -69,6 +69,15 @@ class MainActivity : ComponentActivity() {
         accountCallback = null
     }
 
+    /** Кнопка и пропорции окна PiP — по тому, что играет сейчас, а не по моменту открытия страницы. */
+    private val pipListener = object : androidx.media3.common.Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) = updatePipParams()
+        override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) = updatePipParams()
+    }
+
+    /** Приложение само открывает другой экран («Поделиться», ссылка): это не уход на рабочий стол, PiP не нужен. */
+    private var leavingToOwnIntent = false
+
     /** Кнопка «пауза/играть» в окне PiP. */
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -90,12 +99,17 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             if (container.settingsRepository.countLaunch() == 1) askNotifications()
         }
-        handle(intent)
+        // Ссылка — один раз: экран, созданный заново (размер шрифта, клавиатура) или открытый из «Недавних», получает
+        // то же старое намерение и включал бы давно закрытое видео поверх нынешнего.
+        val again = savedInstanceState != null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (!again) handle(intent)
+        container.playback.player.addListener(pipListener)
 
         val actions = ShellActions(
             enterPip = ::enterPip,
             setFullscreen = ::setFullscreenMode,
             share = { url ->
+                leavingToOwnIntent = true
                 startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null))
             },
             popup = ::openPopup,
@@ -160,11 +174,18 @@ class MainActivity : ComponentActivity() {
                 container.playback.hidePopup()
                 if (container.playback.state.value.item != null) vm.playerExpanded = true
             }
-            Intent.ACTION_VIEW -> intent.dataString?.let(vm::openUrl)
+            Intent.ACTION_VIEW -> intent.dataString?.let(::openLink)
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
                 ?.let { Regex("""https?://\S+""").find(it)?.value }
-                ?.let(vm::openUrl)
+                .let { openLink(it.orEmpty()) }
         }
+    }
+
+    /** Не ссылка YouTube — сказать об этом: раньше такая молча останавливала играющее видео. */
+    private fun openLink(url: String) {
+        if (vm.openUrl(url)) return
+        val english = container.settings.value?.language == com.tube.ui.i18n.AppLanguage.English
+        android.widget.Toast.makeText(this, if (english) "Not a YouTube link" else "Это не ссылка YouTube", android.widget.Toast.LENGTH_SHORT).show()
     }
 
     private fun askNotifications() {
@@ -227,6 +248,7 @@ class MainActivity : ComponentActivity() {
     /** Android 8–11: автоматический PiP при выходе на рабочий стол — здесь (на 12+ его делает система). */
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        if (leavingToOwnIntent) return
         if (!tv && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && videoOpen && container.playback.player.isPlaying &&
             container.settings.value?.autoPip != false
         ) {
@@ -237,13 +259,48 @@ class MainActivity : ComponentActivity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         pip = isInPictureInPictureMode
+        // Окно PiP закрыли крестиком: onStop приходит раньше, когда pip ещё true, и паузы там не было.
+        if (!isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) pauseIfNoBackground()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        leavingToOwnIntent = false
+    }
+
+    /** Без фонового режима видео встаёт на паузу, когда приложение скрыто (кроме PiP и плавающего окна). */
+    private fun pauseIfNoBackground() {
+        if (!isChangingConfigurations && !pip && container.settings.value?.background == false && !container.playback.state.value.popup) {
+            container.playback.player.pause()
+        }
     }
 
     /** Полный экран: горизонтально и без системных панелей. */
     private fun setFullscreenMode(on: Boolean) {
         fullscreen = on
-        requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        val phoneOnSide = !tv && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE && resources.configuration.smallestScreenWidthDp < 600
+        requestedOrientation = when {
+            on -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            // Телефон держат боком: без этого выход из полного экрана ничего не менял — видео тут же снова занимало весь экран.
+            phoneOnSide -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        if (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) uprightListener.enable() else uprightListener.disable()
         applySystemBars()
+    }
+
+    /** После выхода из полного экрана боком ждёт, пока телефон поставят прямо, — и возвращает обычный поворот. */
+    private val uprightListener by lazy {
+        object : android.view.OrientationEventListener(this) {
+            override fun onOrientationChanged(angle: Int) {
+                if (angle in 0..30 || angle in 330..359) releaseOrientation()
+            }
+        }
+    }
+
+    private fun releaseOrientation() {
+        uprightListener.disable()
+        if (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
 
     /**
@@ -286,16 +343,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        // Без фонового режима видео встаёт на паузу, когда приложение скрыто (кроме PiP и плавающего окна).
-        val s = container.settings.value
-        if (!isChangingConfigurations && !pip && s?.background == false && !container.playback.state.value.popup) {
-            container.playback.player.pause()
-        }
+        releaseOrientation()
+        pauseIfNoBackground()
         container.playback.savePosition()
         container.library.flushPending()
     }
 
     override fun onDestroy() {
+        container.playback.player.removeListener(pipListener)
         runCatching { unregisterReceiver(pipReceiver) }
         super.onDestroy()
     }

@@ -332,7 +332,7 @@ fun FeedGrid(
                     when {
                         state.loading && items.isEmpty() -> items(if (phone) 3 else 8, key = { "skeleton$it" }) { SkeletonCard(Modifier.animateItem()) }
                         state.error != null && items.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
-                            Message(tr("Не удалось загрузить", "Couldn't load"), state.error, tr("Повторить", "Retry"), onRetry)
+                            Message(tr("Не удалось загрузить", "Couldn't load"), Format.error(state.error, LocalLanguage.current), tr("Повторить", "Retry"), onRetry)
                         }
                         items.isEmpty() && empty != null -> item(span = { GridItemSpan(maxLineSpan) }) { Message(empty, null, null, null) }
                         else -> {

@@ -110,7 +110,12 @@ class StrategyWatchdog(
             if (woke == Wake.Network) kotlinx.coroutines.delay(NETWORK_SETTLE_MS)
             val now = System.currentTimeMillis()
             // Сбои в трафике идут пачками (десятки запросов разом) — не чаще раза в TROUBLE_GAP_MS.
-            if (woke == Wake.Trouble && (now - lastCheckAt < TROUBLE_GAP_MS || now < quietUntil)) continue
+            // Сигнал не теряется: проверка сдвигается на конец паузы — иначе стратегия, сломавшаяся сразу после
+            // удачной проверки, ждала бы замены до следующей плановой (10 минут).
+            if (woke == Wake.Trouble && (now - lastCheckAt < TROUBLE_GAP_MS || now < quietUntil)) {
+                deadline = minOf(deadline, maxOf(lastCheckAt + TROUBLE_GAP_MS, quietUntil))
+                continue
+            }
             // Пока идёт подбор, сеть занята его проверками (до 12 параллельно) — своя проверка соврёт.
             if (autoPick.running) {
                 deadline = now + BUSY_RECHECK_MS

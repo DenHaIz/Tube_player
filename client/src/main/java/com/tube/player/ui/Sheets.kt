@@ -554,6 +554,9 @@ private fun QualityChip(text: String, active: Boolean, onClick: () -> Unit) {
     )
 }
 
+/** Перенос подписок не удался (нет связи, сессия Google истекла). */
+const val IMPORT_FAILED = -1
+
 /** Аккаунт Google: вход необязателен. */
 @Composable
 fun AccountSheet(
@@ -589,7 +592,7 @@ fun AccountSheet(
                 if (importing) tr("Переношу…", "Importing…") else tr("Перенести подписки", "Import subscriptions"),
                 onClick = onImport, icon = TubeIcons.Subscriptions, enabled = !importing,
             )
-            imported?.let { Text(tr("Перенесено каналов: $it", "Channels imported: $it"), style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary) }
+            imported?.let { Text(if (it == IMPORT_FAILED) tr("Не вышло. Проверьте связь или войдите заново", "Failed. Check the connection or sign in again") else tr("Перенесено каналов: $it", "Channels imported: $it"), style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary) }
             PillButton(tr("Выйти", "Sign out"), onClick = onSignOut, icon = TubeIcons.Logout, color = colors.danger)
         }
     }
